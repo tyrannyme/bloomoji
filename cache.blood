@@ -1,0 +1,90 @@
+/// The pictures are drawn on your computer, once for each scale of the screen, and kept in
+/// `~/.cache/bloomoji`. What they're drawn from sits at the end of the program's own file; see
+/// `attach/main.blood`.
+namespace bloomoji
+
+pub struct Cache {
+    dir: str
+    /// Changes with every version of the program.
+    version: str
+    /// Where the colour font, the text font and the emoji list start in the file, and the end.
+    priv places: [u64; 4]
+}
+
+pub fn Cache.open() -> Cache needs { std.sys.Env, std.os.Libc } fails { std.os.Errno, Unsupported } {
+    let fd: std.os.Fd = std.os.open("/proc/self/exe", std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+    defer close_fd(move fd)
+    let size: u64 = fd.lseek(0, 2)?
+    let tail: [u8; 48] = [0u8; 48]
+    let _ = fd.pread(mut tail, size - 48)?
+    if std.bytes.load_u64_le(tail, 40) != 0x696a6f6d6f6f6c42 {
+        fail Unsupported { what: "the fonts are missing from the program: build it with `just build`" }
+    }
+    let places: [u64; 4] = [0u64; 4]
+    for i in 0u64..4u64 { places[i] = std.bytes.load_u64_le(tail, 8 + i * 8) }
+    Cache { dir: cache_dir(), version: "${std.bytes.load_u64_le(tail, 0)}", places }
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    let base: str = std.os.env("XDG_CACHE_HOME") ?? ""
+    if base.starts_with("/") { return "$base/bloomoji" }
+    let home: str = std.os.env("HOME") ?? "."
+    "$home/.cache/bloomoji"
+}
+
+/// The scale of the last screen, in 120ths.
+pub fn Cache.last_scale(c: Cache) -> i64 needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("${c.dir}/scale") ?? ""
+    if text.len() == 0 || text.len() > 3 { return 0 }
+    let n: i64 = 0
+    for i in 0..text.len() {
+        let b: u8 = text.byte(i)
+        if b < 48 || b > 57 { return 0 }
+        n = n * 10 + (b - 48).to_i64()
+    }
+    if n < 60 || n > 600 { 0 } else { n }
+}
+
+pub fn Cache.path(c: Cache, scale: i64) -> str { "${c.dir}/${c.version}-$scale" }
+
+/// The pictures for a scale, drawn now if they weren't yet.
+pub fn Cache.pictures(c: Cache, scale: i64) -> (std.ReadMap, Pictures) needs { std.tasks.Tasks, std.sys.Fs, std.os.Libc } fails { std.os.Errno, std.sys.IoError, Unsupported } {
+    let path: str = c.path(scale)
+    if scale != c.last_scale() {
+        std.sys.Fs.make_dir_all(c.dir)?
+        std.sys.Fs.write_atomic("${c.dir}/scale", "$scale")?
+    }
+    let existing: Option<std.ReadMap> = try std.os.mmap_ro(path)
+    if move existing is .Some(mapped) {
+        if Pictures.read(mapped.view_of(), scale) is .Some(p) { return (move mapped, p) }
+        close_map(move mapped)
+    }
+    std.sys.Fs.write_atomic(path, c.draw(scale)?)?
+    // An older version's pictures are of no more use.
+    for old in std.sys.Fs.list(c.dir)? {
+        if old.name != "scale" && !old.name.starts_with(c.version) { std.sys.Fs.remove("${c.dir}/${old.name}") ?? () }
+    }
+    let fresh: std.ReadMap = std.os.mmap_ro(path)?
+    let .Some(p) = Pictures.read(fresh.view_of(), scale) else {
+        close_map(move fresh)
+        fail Unsupported { what: "cannot read pictures from $path" }
+    }
+    (move fresh, p)
+}
+
+priv fn Cache.draw(c: Cache, scale: i64) -> Vec<u8> needs { std.tasks.Tasks, std.os.Libc } fails { std.os.Errno, Unsupported } {
+    let fd: std.os.Fd = std.os.open("/proc/self/exe", std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+    defer close_fd(move fd)
+    let start: u64 = c.places[0]
+    let mapped: std.ReadMap = std.os.mmap_ro_fd_at(fd.borrow(), start, c.places[3] - start)?
+    defer close_map(move mapped)
+    let all: [u8] = mapped.view_of()
+    let text_at: u64 = c.places[1] - start
+    let list_at: u64 = c.places[2] - start
+    try {
+        bloomoji.maker.draw(all[list_at..all.len()], all[0..text_at], all[text_at..list_at], scale)?
+    } catch {
+        Unsupported { what } => fail Unsupported { what: move what }
+        _ => fail Unsupported { what: "the fonts in the program are damaged" }
+    }
+}

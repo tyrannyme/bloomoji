@@ -239,34 +239,31 @@ pub fn Picker.item_at(k: Picker, x: i64, y: i64) -> Option<u64> {
 
 // ---- the picture ----
 
-pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) {
+pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) fails { DamagedTile } {
     f.px.clear()
     f.px.push_bytes(d[p.backdrop..p.backdrop + p.width * p.height * 4])
     let all: Clip = Clip { top: 0, bottom: p.height.to_i64() }
     let right: i64 = LEFT + 10 * CELL
+    let line: i64 = std.num.max(f.at(1), 1)
 
     // the search field
-    if k.query.len() == 0 {
+    let end: i64 = if k.query.len() == 0 {
         f.text(d, p, "Search", LEFT + 34, 41, right, DIM, all)
-        f.rect((LEFT + 32).to_u64(), 41, 1, 18, TEXT, all)
-    } else {
-        let end: i64 = f.text(d, p, k.query, LEFT + 34, 41, right, TEXT, all)
-        f.rect((end + 1).to_u64(), 41, 1, 18, TEXT, all)
-    }
+        f.at(LEFT + 32)
+    } else { f.text(d, p, k.query, LEFT + 34, 41, right, TEXT, all) + line }
+    f.fill(end, f.at(41), line, f.at(18), TEXT, all)
 
     // the tabs
     let here: u64 = if k.narrowed() { 99 } else { k.tab() }
     for i in 0u64..10u64 {
         let x: i64 = LEFT + i.to_i64() * CELL
         let on: bool = i == here
-        if on && p.glyph(d, 0xe102) is .Some(g) { f.shape(d, g, x + 2, TABS_TOP + 1, FOCUS, 64, all) }
-        if p.glyph(d, 0xe000 + TABS[i].to_u32()) is .Some(g) {
-            f.shape(d, g, x + 12, TABS_TOP + 7, if on { TEXT } else { DIM }, 255, all)
-        }
+        if on { f.icon(d, p, 0xe102, x + 2, TABS_TOP + 1, FOCUS, 64, all) }
+        f.icon(d, p, 0xe000 + TABS[i].to_u32(), x + 12, TABS_TOP + 7, if on { TEXT } else { DIM }, 255, all)
     }
 
     // the list
-    let view_: Clip = Clip { top: VIEW_TOP, bottom: VIEW_BOTTOM }
+    let view_: Clip = Clip { top: f.at(VIEW_TOP), bottom: f.at(VIEW_BOTTOM) }
     for r in k.rows {
         let y: i64 = VIEW_TOP + r.y - k.scroll
         if y >= VIEW_BOTTOM { break }
@@ -284,10 +281,10 @@ pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) {
             let x: i64 = LEFT + c.to_i64() * CELL
             let item: u64 = r.first + c
             if item == k.selected {
-                if p.glyph(d, 0xe100) is .Some(g) { f.shape(d, g, x + 1, y + 1, FOCUS, 77, view_) }
-                if p.glyph(d, 0xe101) is .Some(g) { f.shape(d, g, x + 1, y + 1, FOCUS, 255, view_) }
+                f.icon(d, p, 0xe100, x + 1, y + 1, FOCUS, 77, view_)
+                f.icon(d, p, 0xe101, x + 1, y + 1, FOCUS, 255, view_)
             }
-            f.tile(d, p.tile(k.items[item]), x + 6, y + 6, view_)
+            f.tile(d, p.tile(d, k.items[item])?, p.tile_size, f.at(x + 6), f.at(y + 6), view_)
         }
     }
 
@@ -296,7 +293,7 @@ pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) {
     if k.height > shown {
         let size: i64 = std.num.max(shown * shown / k.height, 24)
         let y: i64 = VIEW_TOP + (shown - size) * k.scroll / std.num.max(k.furthest(), 1)
-        f.rect((MARGIN + PANEL_W - 7).to_u64(), y + 2, 3, size - 4, 0x5b6167, view_)
+        f.fill(f.at(MARGIN + PANEL_W - 7), f.at(y + 2), f.at(3), f.at(size - 4), 0x5b6167, view_)
     }
 
     // the name
@@ -307,4 +304,9 @@ pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) {
         f.text(d, p, name, LEFT + 6, FOOT_TEXT, if hint { right - 150 } else { right }, TEXT, all)
         if hint { let _ = f.text(d, p, "Right-click: skin tones", right - 148, FOOT_TEXT, right + 12, DIM, all) }
     }
+}
+
+/// Paints an icon or a box in one colour.
+priv fn Frame.icon(mut f: Frame, d: [u8], p: Pictures, code: u32, x: i64, y: i64, rgb: u32, strength: u32, clip: Clip) {
+    if p.glyph(d, code) is .Some(g) { f.shape(d, g, f.at(x), f.at(y), rgb, strength, clip) }
 }

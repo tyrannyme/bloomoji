@@ -1,8 +1,9 @@
-/// The drawn-in-advance pictures and the emoji list, which sit at the end of the program's own
-/// file. `maker/main.blood` makes them and says how they are laid out.
+/// The pictures, drawn in advance for one scale of the screen, and the emoji list.
+/// `maker/draw.blood` makes them and says how they are laid out.
 namespace bloomoji
 
-pub const TILE: u64 = 32
+/// The room for an emoji, before scaling.
+pub const TILE: i64 = 32
 
 priv const MAGIC: u32 = 0x4a4d4c42
 
@@ -20,7 +21,10 @@ pub struct Pictures {
     width: u64
     height: u64
     priv tiles: u64
-    ascent: i64
+    /// The width and height of an emoji, in pixels.
+    tile_size: u64
+    /// In 120ths.
+    scale: i64
 }
 
 @derive(Copy)
@@ -28,13 +32,21 @@ pub struct Glyph { advance: i64, left: i64, top: i64, width: u64, height: u64, b
 
 pub fn number(d: [u8], at: u64) -> u32 { std.bytes.load_u32_le(d, at) }
 
-pub fn Pictures.read(d: [u8]) -> Option<Pictures> {
+/// Check all offsets and lengths before using them, without paging in unused emoji.
+pub fn index_hash(d: [u8], end: u64) -> u64 {
+    std.hash.xxh64(d[64..end], std.hash.xxh64(d[0..56], 0))
+}
+
+pub fn Pictures.read(d: [u8], scale: i64) -> Option<Pictures> {
     if d.len() < 64 || number(d, 0) != MAGIC { return .None }
-    let n: [u64; 13] = [0u64; 13]
-    for i in 0u64..13u64 { n[i] = number(d, i * 4).to_u64() }
+    let n: [u64; 14] = [0u64; 14]
+    for i in 0u64..14u64 { n[i] = number(d, i * 4).to_u64() }
+    if n[13] != d.len() || n[11].to_i64() != scale || n[10] < 64 || n[10] > d.len() { return .None }
+    if std.bytes.load_u64_le(d, 56) != index_hash(d, n[10]) { return .None }
     .Some(Pictures {
         count: n[1], entries: n[2], strings: n[3], glyphs: n[4], glyph_table: n[5], coverage: n[6],
-        backdrop: n[7], width: n[8], height: n[9], tiles: n[10], ascent: n[11].to_i64(), plain: n[12],
+        backdrop: n[7], width: n[8], height: n[9], tiles: n[10], scale: n[11].to_i64(), plain: n[12],
+        tile_size: scaled(TILE, n[11].to_i64()).to_u64(),
     })
 }
 
@@ -62,7 +74,15 @@ pub fn Pictures.tones(p: Pictures, d: [u8], emoji: u64) -> (u64, u64) {
     (p.field(d, emoji, 7), p.field(d, emoji, 8))
 }
 
-pub fn Pictures.tile(p: Pictures, emoji: u64) -> u64 { p.tiles + emoji * TILE * TILE * 4 }
+/// Verify each tile only when it comes into view.
+pub struct DamagedTile {}
+
+pub fn Pictures.tile(p: Pictures, d: [u8], emoji: u64) -> u64 fails { DamagedTile } {
+    let bytes: u64 = p.tile_size * p.tile_size * 4
+    let at: u64 = p.tiles + emoji * bytes
+    if std.hash.xxh64(d[at..at + bytes], 0).to_u32() != p.field(d, emoji, 9).to_u32() { fail DamagedTile {} }
+    at
+}
 
 pub fn Pictures.glyph(p: Pictures, d: [u8], code: u32) -> Option<Glyph> {
     let lo: u64 = 0

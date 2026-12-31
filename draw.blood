@@ -1,9 +1,18 @@
 /// Pixels: a frame of premultiplied ARGB, and what Bloomoji paints on it.
 namespace bloomoji
 
-pub struct Frame { width: u64, height: u64, px: Vec<u8> }
+pub struct Frame { width: u64, height: u64, scale: i64, px: Vec<u8> }
 
-/// Rows a drawing may touch.
+/// The desktop gives scales in 120ths: 120 is 100 %, 180 is 150 %.
+pub const WHOLE: i64 = 120
+
+/// The window's places are in units of the desktop. This is where one is in pixels.
+@inline
+pub fn scaled(v: i64, scale: i64) -> i64 { (v * scale + WHOLE / 2) / WHOLE }
+
+pub fn Frame.at(f: Frame, v: i64) -> i64 { scaled(v, f.scale) }
+
+/// Rows of pixels a drawing may touch.
 @derive(Copy)
 pub struct Clip { top: i64, bottom: i64 }
 
@@ -28,15 +37,16 @@ priv fn tint(rgb: u32, a: u32) -> u32 {
     a << 24 | (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff | (g + (g >> 8)) >> 8 << 8
 }
 
-pub fn Frame.tile(mut f: Frame, d: [u8], at: u64, x: i64, y: i64, clip: Clip) {
+/// Paints an emoji, `size` pixels wide and high.
+pub fn Frame.tile(mut f: Frame, d: [u8], at: u64, size: u64, x: i64, y: i64, clip: Clip) {
     if x < 0 { return }
-    for row in 0..TILE {
+    for row in 0..size {
         let py: i64 = y + row.to_i64()
         if py < clip.top || py >= clip.bottom { continue }
         let to: u64 = (py.to_u64() * f.width + x.to_u64()) * 4
-        let src: [u8] = d[at + row * TILE * 4..at + (row + 1) * TILE * 4]
-        let dst: [u8] = f.px.slice_mut(to, to + TILE * 4)
-        for i in 0..TILE {
+        let src: [u8] = d[at + row * size * 4..at + (row + 1) * size * 4]
+        let dst: [u8] = f.px.slice_mut(to, to + size * 4)
+        for i in 0..size {
             let s: u32 = std.bytes.load_u32_le(src, i * 4)
             if s != 0 { std.bytes.store_u32_le_slice(mut dst, i * 4, over(std.bytes.load_u32_le(dst, i * 4), s)) }
         }
@@ -59,30 +69,28 @@ pub fn Frame.shape(mut f: Frame, d: [u8], g: Glyph, x: i64, y: i64, rgb: u32, st
     }
 }
 
-pub fn Frame.rect(mut f: Frame, x: u64, y: i64, w: u64, h: i64, rgb: u32, clip: Clip) {
-    let from: i64 = std.num.max(y, clip.top)
-    let to: i64 = std.num.min(y + h, clip.bottom)
-    let row: i64 = from
-    while row < to {
+/// Fills a box given in pixels.
+pub fn Frame.fill(mut f: Frame, x: i64, y: i64, w: i64, h: i64, rgb: u32, clip: Clip) {
+    for row in std.num.max(y, clip.top)..std.num.min(y + h, clip.bottom) {
         for col in x..x + w {
-            std.bytes.store_u32_le_slice(mut f.px, (row.to_u64() * f.width + col) * 4, 0xff000000 | rgb)
+            std.bytes.store_u32_le_slice(mut f.px, (row.to_u64() * f.width + col.to_u64()) * 4, 0xff000000 | rgb)
         }
-        row += 1
     }
 }
 
 /// Writes text with its left edge at `x` and its line's top at `y`. Stops before `right`, with
-/// an ellipsis. Returns where it ended.
+/// an ellipsis. Returns the pixel where it ended.
 pub fn Frame.text(mut f: Frame, d: [u8], p: Pictures, s: str, x: i64, y: i64, right: i64, rgb: u32, clip: Clip) -> i64 {
-    let at: i64 = x
+    let at: i64 = f.at(x)
+    let top: i64 = f.at(y)
     for c in s.chars() {
         let code: u32 = c
         let .Some(g) = p.glyph(d, code) else { continue }
-        if at + g.advance > right - 12 {
-            if p.glyph(d, 0x2026) is .Some(dots) { f.shape(d, dots, at, y, rgb, 255, clip) }
-            return right
+        if at + g.advance > f.at(right - 12) {
+            if p.glyph(d, 0x2026) is .Some(dots) { f.shape(d, dots, at, top, rgb, 255, clip) }
+            return f.at(right)
         }
-        f.shape(d, g, at, y, rgb, 255, clip)
+        f.shape(d, g, at, top, rgb, 255, clip)
         at += g.advance
     }
     at

@@ -1,4 +1,4 @@
-/// The window's letters, as coverage: Noto Sans at 13 pixels.
+/// The window's letters, as coverage: Noto Sans.
 namespace bloomoji.maker
 
 /// Shapes painted in one colour: letters, icons and boxes.
@@ -13,52 +13,63 @@ pub fn Shapes.add(mut s: Shapes, code: u32, advance: u32, left: i32, top: i32, w
     s.coverage.append_copy(bits)
 }
 
-/// A line's top to where its letters stand.
-pub const ASCENT: i32 = 15
+/// Room for one letter, where in it the letter stands, and a line's top to where its letters stand.
+priv const BOX: i64 = 32
+priv const ORIGIN: i64 = 8
+priv const STAND: i64 = 20
+priv const ASCENT: i64 = 15
 priv const SIZE: f64 = 13.333
-/// Room for one letter, and where in it the letter stands.
-pub const BOX: u64 = 32
-priv const ORIGIN: f64 = 8.0
-priv const STAND: f64 = 20.0
 
-/// Heights that matter in Noto Sans, and the whole pixels they go to, so letters have sharp tops
+/// Heights that matter in Noto Sans and the whole pixels they go to, so letters have sharp tops
 /// and feet: below the line, the line, small letters, capitals, tall letters.
-priv const ZONES: [(f64, f64); 9] = [
-    (-240.0, -3.0), (-14.0, 0.0), (0.0, 0.0), (536.0, 7.0), (550.0, 7.0), (714.0, 10.0), (728.0, 10.0),
-    (760.0, 10.4), (1000.0, 13.6),
-]
-
-priv fn fitted(y: f64) -> f64 {
-    if y <= ZONES[0].0 { return ZONES[0].1 + (y - ZONES[0].0) * SIZE / 1000.0 }
-    for i in 1..ZONES.len() {
-        let (a, from) = ZONES[i - 1]
-        let (b, to) = ZONES[i]
-        if y <= b { return from + (y - a) * (to - from) / (b - a) }
-    }
-    y * SIZE / 1000.0
+priv fn zones(em: f64) -> [(f64, f64); 9] {
+    let small: f64 = (0.536 * em).round()
+    let big: f64 = (0.714 * em).round()
+    [
+        (-240.0, 0.0 - (0.24 * em).round()), (-14.0, 0.0), (0.0, 0.0), (536.0, small), (550.0, small), (714.0, big),
+        (728.0, big), (760.0, big + 0.03 * em), (1000.0, big + 0.27 * em),
+    ]
 }
 
-/// Draws a letter and adds it to the shapes.
-pub fn Shapes.add_letter(mut s: Shapes, mut t: Tools, face: text.font.Face, code: u32) {
-    let .Some(id) = face.glyph_id(code) else { return }
-    let advance: u32 = (face.advance_width(id).to_f64() * SIZE / 1000.0 + 0.5).to_u32()
-    t.outline.path.clear()
-    face.outline_into(id, mut t.scratch, mut t.outline) ?? ()
-    for c in mut t.outline.path.cmds {
-        c = match c {
-            .Move { x, y } => svg.PathCmd.Move { x, y: fitted(y) },
-            .Line { x, y } => svg.PathCmd.Line { x, y: fitted(y) },
-            .Quad { cx, cy, x, y } => svg.PathCmd.Quad { cx, cy: fitted(cy), x, y: fitted(y) },
-            .Cubic { c1x, c1y, c2x, c2y, x, y } => svg.PathCmd.Cubic { c1x, c1y: fitted(c1y), c2x, c2y: fitted(c2y), x, y: fitted(y) },
-            .Close => svg.PathCmd.Close,
-        }
+priv fn fitted(y: f64, z: [(f64, f64); 9]) -> f64 {
+    if y <= z[0].0 { return z[0].1 + (y - z[0].0) * (z[1].1 - z[0].1) / (z[1].0 - z[0].0) }
+    for i in 1..z.len() {
+        let (a, from) = z[i - 1]
+        let (b, to) = z[i]
+        if y <= b { return from + (y - a) * (to - from) / (b - a) }
     }
-    let all: Vec<u8> = t.fill(svg.Transform { a: SIZE / 1000.0, b: 0.0, c: 0.0, d: -1.0, e: ORIGIN, f: STAND })
-    let (x0, y0, x1, y1) = bounds(all, BOX, 0)
-    let bits: Vec<u8> = []
-    for y in y0..y1 { for x in x0..x1 { bits.push(all[y * BOX + x]) } }
-    if bits.len() == 0 { s.add(code, advance, 0, 0, 0, 0, bits) } else {
-        s.add(code, advance, x0.to_i32() - 8, y0.to_i32() - 20 + ASCENT, x1 - x0, y1 - y0, bits)
+    z[8].1
+}
+
+/// Draws the letters and adds them to the shapes.
+pub fn Shapes.add_letters(mut s: Shapes, face: text.font.Face, codes: Vec<u32>, scale: i64) fails { svg.Error } {
+    let em: f64 = SIZE * scale.to_f64() / bloomoji.WHOLE.to_f64()
+    let z: [(f64, f64); 9] = zones(em)
+    let size: u64 = bloomoji.scaled(BOX, scale).to_u64()
+    let x: i64 = bloomoji.scaled(ORIGIN, scale)
+    let y: i64 = bloomoji.scaled(STAND, scale)
+    let t: Tools = Tools.new(size)?
+    for code in codes {
+        let .Some(id) = face.glyph_id(code) else { continue }
+        let advance: u32 = (face.advance_width(id).to_f64() * em / 1000.0 + 0.5).to_u32()
+        t.outline.path.clear()
+        face.outline_into(id, mut t.scratch, mut t.outline) ?? ()
+        for c in mut t.outline.path.cmds {
+            c = match c {
+                .Move { x, y } => svg.PathCmd.Move { x, y: fitted(y, z) },
+                .Line { x, y } => svg.PathCmd.Line { x, y: fitted(y, z) },
+                .Quad { cx, cy, x, y } => svg.PathCmd.Quad { cx, cy: fitted(cy, z), x, y: fitted(y, z) },
+                .Cubic { c1x, c1y, c2x, c2y, x, y } => svg.PathCmd.Cubic { c1x, c1y: fitted(c1y, z), c2x, c2y: fitted(c2y, z), x, y: fitted(y, z) },
+                .Close => svg.PathCmd.Close,
+            }
+        }
+        let all: Vec<u8> = t.fill(svg.Transform { a: em / 1000.0, b: 0.0, c: 0.0, d: -1.0, e: x.to_f64(), f: y.to_f64() })
+        let (x0, y0, x1, y1) = bounds(all, size, 0)
+        let bits: Vec<u8> = []
+        for row in y0..y1 { for col in x0..x1 { bits.push(all[row * size + col]) } }
+        let left: i64 = x0.to_i64() - x
+        let top: i64 = y0.to_i64() - y + bloomoji.scaled(ASCENT, scale)
+        s.add(code, advance, left.to_i32(), top.to_i32(), x1 - x0, y1 - y0, bits)
     }
 }
 

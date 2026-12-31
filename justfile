@@ -3,16 +3,12 @@ play: build
     build/bloomoji
 
 # Builds build/bloomoji, one file with everything in it
-build: pictures
-    blood build -o build/program --release --opt 3
-    build/maker attach build/program build/pictures.bin build/bloomoji
-    chmod +x build/bloomoji
-
-# Draws the emoji, letters and icons again if the code that does it changed
-pictures:
+build:
     @mkdir -p build
-    blood build bloomoji.maker.main -o build/maker --release --opt 3
-    @cmp -s build/maker build/maker.drawn || (build/maker draw build/pictures.bin && cp build/maker build/maker.drawn)
+    BLOOD_CPU=generic BLOOD_NO_RELR=1 blood build -o build/program --release --opt 3
+    blood build bloomoji.attach.main -o build/attach --release --opt 3
+    build/attach build/program assets/Noto-COLRv1.ttf assets/NotoSans-Regular.ttf assets/emoji.dict build/bloomoji assets/NOTICE assets/OFL.txt assets/Unicode.txt
+    chmod +x build/bloomoji
 
 # Installs Bloomoji for you and puts it on Meta+.
 install: build

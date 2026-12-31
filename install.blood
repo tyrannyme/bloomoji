@@ -48,6 +48,8 @@ priv fn install() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdi
 
 priv fn uninstall() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Unsupported } {
     let from: Places = places()?
+    let cache: str = cache_dir()
+    if std.sys.Fs.exists(cache)? { std.sys.Fs.remove_tree(cache)? }
     give(OURS, "0")
     give(THEIRS, KEYS)
     for path in [from.entry, from.program] { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } }

@@ -16,9 +16,9 @@ priv const ICONS: [str; 11] = [
     "<path d='M4.5 17.4V3.4M4.5 4C8 2.4 11 5.8 16 4V11.4C11 13.2 8 9.8 4.5 11.4'/>",
 ]
 
-/// The alpha of a drawing.
-priv fn mask(inside: str, w: u64, h: u64) -> Vec<u8> fails { svg.Error } {
-    let doc: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>$inside</svg>"
+/// The alpha of a drawing `w` by `h` pixels big, made for a size of `vw` by `vh`.
+priv fn mask(inside: str, vw: u64, vh: u64, w: u64, h: u64) -> Vec<u8> fails { svg.Error } {
+    let doc: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' viewBox='0 0 $vw $vh' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>$inside</svg>"
     let s: svg.Surface = svg.render(doc, w, h)?
     let out: Vec<u8> = []
     for i in 0..w * h { out.push(s.pixels[i * 4 + 3]) }
@@ -26,49 +26,69 @@ priv fn mask(inside: str, w: u64, h: u64) -> Vec<u8> fails { svg.Error } {
 }
 
 /// Adds the icons and the boxes behind the chosen emoji and tab to the shapes.
-pub fn add_icons(mut shapes: Shapes) fails { svg.Error } {
+pub fn Shapes.add_icons(mut s: Shapes, scale: i64) fails { svg.Error } {
+    let size: u64 = bloomoji.scaled(20, scale).to_u64()
     for i in 0..ICONS.len() {
         if ICONS[i].len() == 0 { continue }
-        shapes.add(0xe000 + i.to_u32(), 20, 0, 0, 20, 20, mask(ICONS[i], 20, 20)?)
+        s.add(0xe000 + i.to_u32(), size.to_u32(), 0, 0, size, size, mask(ICONS[i], 20, 20, size, size)?)
     }
-    shapes.add(0xe100, 42, 0, 0, 42, 42, mask("<rect width='42' height='42' rx='6' fill='white' stroke='none'/>", 42, 42)?)
-    shapes.add(0xe101, 42, 0, 0, 42, 42, mask("<rect x='0.5' y='0.5' width='41' height='41' rx='6' stroke-width='1'/>", 42, 42)?)
-    shapes.add(0xe102, 40, 0, 0, 40, 32, mask("<rect width='40' height='32' rx='6' fill='white' stroke='none'/>", 40, 32)?)
+    let line: i64 = std.num.max(bloomoji.scaled(1, scale), 1)
+    let half: f64 = line.to_f64() / 2.0
+    let round: f64 = 6.0 * scale.to_f64() / bloomoji.WHOLE.to_f64()
+    let w: u64 = bloomoji.scaled(42, scale).to_u64()
+    let cell: str = "<rect width='$w' height='$w' rx='$round' fill='white' stroke='none'/>"
+    s.add(0xe100, 0, 0, 0, w, w, mask(cell, w, w, w, w)?)
+    let inner: u64 = w - line.to_u64()
+    let ring: str = "<rect x='$half' y='$half' width='$inner' height='$inner' rx='$round' stroke-width='$line'/>"
+    s.add(0xe101, 0, 0, 0, w, w, mask(ring, w, w, w, w)?)
+    let tw: u64 = bloomoji.scaled(40, scale).to_u64()
+    let th: u64 = bloomoji.scaled(32, scale).to_u64()
+    let tab: str = "<rect width='$tw' height='$th' rx='$round' fill='white' stroke='none'/>"
+    s.add(0xe102, 0, 0, 0, tw, th, mask(tab, tw, th, tw, th)?)
 }
 
 /// The window without its contents, with a soft shadow around it.
-pub fn backdrop() -> (u64, u64, Vec<u8>) fails { svg.Error } {
-    let m: i64 = bloomoji.MARGIN
-    let pw: i64 = bloomoji.PANEL_W
-    let ph: i64 = bloomoji.PANEL_H
-    let w: u64 = (pw + 2 * m).to_u64()
-    let h: u64 = (ph + 2 * m).to_u64()
-    let left: i64 = bloomoji.LEFT
-    let panel: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' fill='none'>
-<rect x='${m - 1}' y='${m - 1}' width='${pw + 2}' height='${ph + 2}' rx='11' fill='#4c5054'/>
-<rect x='$m' y='$m' width='$pw' height='$ph' rx='10' fill='#202326'/>
-<rect x='$left' y='32' width='440' height='36' rx='6' fill='#3daee9'/>
-<rect x='${left + 1}' y='33' width='438' height='34' rx='5' fill='#141618'/>
-<g stroke='#a1a9b1' stroke-width='1.5' stroke-linecap='round'><circle cx='${left + 16}.5' cy='48.5' r='5'/><path d='M${left + 20}.2 52.2L${left + 24} 56'/></g>
-<path fill='#313539' d='M$m ${bloomoji.VIEW_TOP - 2}h${pw}v1h-${pw}zM$m ${bloomoji.VIEW_BOTTOM}h${pw}v1h-${pw}z'/>
+pub fn backdrop(scale: i64) -> (u64, u64, Vec<u8>) fails { svg.Error } {
+    let s: f64 = scale.to_f64() / bloomoji.WHOLE.to_f64()
+    let line: i64 = std.num.max(bloomoji.scaled(1, scale), 1)
+    let m: i64 = bloomoji.scaled(bloomoji.MARGIN, scale)
+    let pw: i64 = bloomoji.scaled(bloomoji.MARGIN + bloomoji.PANEL_W, scale) - m
+    let ph: i64 = bloomoji.scaled(bloomoji.MARGIN + bloomoji.PANEL_H, scale) - m
+    let w: u64 = bloomoji.scaled(bloomoji.PANEL_W + 2 * bloomoji.MARGIN, scale).to_u64()
+    let h: u64 = bloomoji.scaled(bloomoji.PANEL_H + 2 * bloomoji.MARGIN, scale).to_u64()
+    let left: i64 = bloomoji.scaled(bloomoji.LEFT, scale)
+    let field: i64 = bloomoji.scaled(bloomoji.LEFT + 440, scale) - left
+    let top: i64 = bloomoji.scaled(32, scale)
+    let tall: i64 = bloomoji.scaled(68, scale) - top
+    let doc: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' viewBox='0 0 $w $h' fill='none'>
+<rect x='${m - line}' y='${m - line}' width='${pw + 2 * line}' height='${ph + 2 * line}' rx='${10.0 * s + line.to_f64()}' fill='#4c5054'/>
+<rect x='$m' y='$m' width='$pw' height='$ph' rx='${10.0 * s}' fill='#202326'/>
+<rect x='$left' y='$top' width='$field' height='$tall' rx='${6.0 * s}' fill='#3daee9'/>
+<rect x='${left + line}' y='${top + line}' width='${field - 2 * line}' height='${tall - 2 * line}' rx='${6.0 * s - line.to_f64()}' fill='#141618'/>
+<g transform='scale($s)' stroke='#a1a9b1' stroke-width='1.5' stroke-linecap='round'><circle cx='48.5' cy='48.5' r='5'/><path d='M52.2 52.2L56 56'/></g>
+<rect fill='#313539' x='$m' y='${bloomoji.scaled(bloomoji.VIEW_TOP - 2, scale)}' width='$pw' height='$line'/>
+<rect fill='#313539' x='$m' y='${bloomoji.scaled(bloomoji.VIEW_BOTTOM, scale)}' width='$pw' height='$line'/>
 </svg>"
-    let s: svg.Surface = svg.render(panel, w, h)?
+    let px: svg.Surface = svg.render(doc, w, h)?
     let out: Vec<u8> = []
     for i in 0..w * h {
-        let a: f64 = s.pixels[i * 4 + 3].to_f64() / 255.0
-        for c in [2u64, 1, 0] { out.push((s.pixels[i * 4 + c].to_f64() * a + 0.5).to_u8()) }
-        let under: f64 = shadow((i % w).to_f64() + 0.5, (i / w).to_f64() + 0.5, w.to_f64(), h.to_f64(), m.to_f64())
+        let a: f64 = px.pixels[i * 4 + 3].to_f64() / 255.0
+        for c in [2u64, 1, 0] { out.push((px.pixels[i * 4 + c].to_f64() * a + 0.5).to_u8()) }
+        let under: f64 = shadow(((i % w).to_f64() + 0.5) / s, ((i / w).to_f64() + 0.5) / s)
         out.push(((a + under * (1.0 - a)) * 255.0 + 0.5).to_u8())
     }
     (w, h, move out)
 }
 
 /// How dark the shadow is at a point: darkest at the panel's edge, gone at the window's.
-priv fn shadow(x: f64, y: f64, w: f64, h: f64, m: f64) -> f64 {
+priv fn shadow(x: f64, y: f64) -> f64 {
+    let m: f64 = bloomoji.MARGIN.to_f64()
+    let half_w: f64 = bloomoji.PANEL_W.to_f64() / 2.0
+    let half_h: f64 = bloomoji.PANEL_H.to_f64() / 2.0
     let r: f64 = 10.0
     // From the edge of a rounded box a little lower than the panel.
-    let dx: f64 = std.f64.max((x - w / 2.0).abs() - (w / 2.0 - m - r), 0.0)
-    let dy: f64 = std.f64.max((y - 2.0 - h / 2.0).abs() - (h / 2.0 - m - r), 0.0)
+    let dx: f64 = std.f64.max((x - m - half_w).abs() - (half_w - r), 0.0)
+    let dy: f64 = std.f64.max((y - 2.0 - m - half_h).abs() - (half_h - r), 0.0)
     let away: f64 = std.f64.max(std.f64.hypot(dx, dy) - r, 0.0)
     let near: f64 = std.f64.max(1.0 - away / (m - 2.0), 0.0)
     0.3 * near * near * (0.6 + 0.4 * near)

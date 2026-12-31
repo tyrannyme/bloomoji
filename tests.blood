@@ -99,3 +99,29 @@ test "words are found in spite of missing and wrong letters" {
     assert nearest(" distorted face\n wobbly", "dstrd") == 4
     assert nearest(" distorted face\n wobbly", "wobly") == 3
 }
+
+test "pixel sizes follow the desktop scale" {
+    assert scaled(TILE, 120) == 32
+    assert scaled(TILE, 150) == 40
+    assert scaled(TILE, 180) == 48
+    assert scaled(TILE, 240) == 64
+    assert scaled(TILE, 360) == 96
+    assert scaled(1, 180) == 2
+}
+
+test "a broken picture index cannot supply offsets" {
+    let d: Vec<u8> = Vec.zeroed_u8(80)
+    d.put_u32_le(0, 0x4a4d4c42)
+    d.put_u32_le(40, 80)
+    d.put_u32_le(44, 120)
+    d.put_u32_le(52, 80)
+    let sum: u64 = index_hash(d, 80)
+    d.put_u64_le(56, sum)
+    assert Pictures.read(d, 120).is_some()
+    assert Pictures.read(d, 180).is_none()
+    assert Pictures.read(d[0..79], 120).is_none()
+    d.put_u32_le(64, 999)
+    assert Pictures.read(d, 120).is_none()
+    d.put_u32_le(40, 999)
+    assert Pictures.read(d, 120).is_none()
+}
