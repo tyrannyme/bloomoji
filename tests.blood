@@ -81,3 +81,8 @@ test "messages are framed the way Wayland wants" {
     let .Some(e) = w.event(0) else { return }
     assert w.arg_text(e, 0) == "abcd"
 }
+
+test "KDE's recent emoji are read from its settings" {
+    assert kde_recent("[General]\nrecentDescriptions=neutral face\nrecent=😐,😮‍💨,❤️\n") == ["😐", "😮‍💨", "❤️"]
+    assert kde_recent("[General]\n").len() == 0
+}

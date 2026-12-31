@@ -103,7 +103,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Sys, 
     defer close_map(move map)
     let d: [u8] = map.view_of()
     let .Some(pics) = Pictures.read(d) else { fail Unsupported { what: "the pictures are missing from the program" } }
-    let state: str = recent_path()
+    let state: str = state_dir()
     let picker: Picker = Picker.new(d, pics, move read_recent(d, pics, state))
     let size: u64 = pics.width * pics.height * 4
     let memory: i32 = Sys.memfd(c"bloomoji", 1)?
@@ -121,7 +121,7 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Sys, 
         if a.dirty && a.ready && a.phase is .Open { a.show(d)? }
     }
     if a.phase is .Copied {
-        remember(d, pics, a.picker.recent, a.chosen, state)
+        remember(d, pics, a.picker.recent, a.chosen, "$state/bloomoji/recent")
         // The window is gone. Whoever pastes gets the emoji from this program, so it stays, out of
         // sight, until something else is copied. Leaving once a clipboard manager has read it is
         // not safe: nothing says who is reading, and other programs read every copy too.
@@ -149,19 +149,34 @@ priv fn close_fd(move fd: std.os.Fd) needs { std.os.Libc } { std.os.close(move f
 
 // ---- the recent ones ----
 
-priv fn recent_path() -> str needs { std.sys.Env } {
+/// The folder programs keep their state in.
+priv fn state_dir() -> str needs { std.sys.Env } {
     let home: str = std.os.env("HOME") ?? "."
-    let state: str = std.os.env("XDG_STATE_HOME") ?? "$home/.local/state"
-    "$state/bloomoji/recent"
+    std.os.env("XDG_STATE_HOME") ?? "$home/.local/state"
 }
 
-priv fn read_recent(d: [u8], p: Pictures, path: str) -> Vec<u64> needs { std.sys.Fs } {
-    let text: str = std.sys.Fs.read_text(path) ?? ""
+/// The recent emoji. Until the first copy makes a list of our own, they are KDE's.
+priv fn read_recent(d: [u8], p: Pictures, state: str) -> Vec<u64> needs { std.sys.Fs } {
+    let own: Option<str> = try std.sys.Fs.read_text("$state/bloomoji/recent")
+    let list: Vec<str> = if own is .Some(text) { text.lines() }
+        else { kde_recent(std.sys.Fs.read_text("$state/plasma.emojierstaterc") ?? "") }
     let out: Vec<u64> = []
-    for line in text.lines() {
-        if line.len() > 0 && out.len() < RECENT_KEPT && p.find(d, line) is .Some(e) { out.push(e) }
+    for emoji in list {
+        if emoji.len() == 0 || out.len() == RECENT_KEPT { continue }
+        if p.find(d, emoji) is .Some(e) && !out.contains(e) { out.push(e) }
     }
     out
+}
+
+/// The recent emoji in the settings of KDE's emoji selector: `recent=😐,🙂`.
+pub fn kde_recent(settings: str) -> Vec<str> {
+    for line in settings.lines() {
+        if line.starts_with("recent=") { 
+            let list: str = line[7..line.len()].clone()
+            return list.split(",")
+         }
+    }
+    []
 }
 
 /// Puts what was chosen first in the recent ones.

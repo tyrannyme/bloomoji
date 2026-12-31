@@ -4,7 +4,7 @@ An emoji selector for KDE Plasma on Wayland, written in [Blood](https://github.c
 
 It opens in about 2 milliseconds. Every emoji is drawn when it's built, so there is nothing to load, and it talks to the desktop directly, without a toolkit.
 
-- Type to search. Your recent emoji come first.
+- Type to search. Your recent emoji come first, starting with the ones from KDE's emoji selector.
 - Click or press Enter to copy and close. Escape closes.
 - Right-click an emoji for its skin tones.
 - Arrows, Page Up, Page Down, Home, End and Tab all move around.
