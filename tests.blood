@@ -1,0 +1,83 @@
+namespace bloomoji
+
+priv const KEYMAP: str = "<ESC> = 9;\n<AE01> = 10;\n<AD03> = 26;\n<KP1> = 87;\n<AC01> = 38;\nkey <ESC> {\t[ 0xff1b ] };\nkey <AE01> {\n symbols[1]= [ 0x31, 0x21 ],\n symbols[2]= [ 0x26, 0x31, 0xb9 ]\n};\nkey <AD03> { type= \"X\", symbols[1]= [ 0x65, 0x45 ] };\nkey <KP1> { [ 0xff9c, 0xffb1 ] };\nkey <AC01> { [ a, A ] };\n"
+
+test "keys follow the layout" {
+    assert key_symbol(KEYMAP, 1, 0, 0) == .Some(ESCAPE)
+    assert key_symbol(KEYMAP, 2, 0, 0) == .Some(0x31)
+    assert key_symbol(KEYMAP, 2, 1, 0) == .Some(0x26)
+    assert key_symbol(KEYMAP, 2, 1, 1) == .Some(0x31)
+    assert key_symbol(KEYMAP, 18, 0, 1) == .Some(0x45)
+    assert key_symbol(KEYMAP, 30, 0, 0) == .Some(97)
+    assert key_symbol(KEYMAP, 99, 0, 0) == .None
+}
+
+test "Num Lock turns the keypad into digits" {
+    assert key_symbol(KEYMAP, 79, 0, 0) == .Some(0xff9c)
+    assert key_symbol(KEYMAP, 79, 0, 0x10) == .Some(0xffb1)
+}
+
+test "typed letters are plain and lower case" {
+    assert typed(0x45) == .Some(101)
+    assert typed(0xe9) == .Some(101)
+    assert typed(0xc7) == .Some(99)
+    assert typed(0xfd) == .Some(121)
+    assert typed(0xffb7) == .Some(55)
+    assert typed(ESCAPE) == .None
+}
+
+test "words of the name come before other words" {
+    let s: str = " red heart\n love hearts"
+    assert rank(s, " red") == 0
+    assert rank(s, " heart") == 1
+    assert rank(s, " love") == 2
+    assert rank(s, " hea") == 3
+    assert rank(s, " lov") == 4
+    assert rank(s, " eart") == 5
+}
+
+priv fn page(count: u64) -> Picker {
+    let k: Picker = Picker { recent: [], items: [], rows: [], query: "", tones_of: .None }
+    for i in 0..count { k.items.push(i) }
+    k.lay(0, 0)
+    k
+}
+
+test "arrows stay in their column and stop at the ends" {
+    let k: Picker = page(23)
+    k.select(5)
+    k.step_rows(1)
+    assert k.selected == 15
+    k.step_rows(1)
+    assert k.selected == 22
+    k.step_rows(1)
+    assert k.selected == 22
+    k.step_rows(-7)
+    assert k.selected == 2
+    k.step(-3)
+    assert k.selected == 2
+}
+
+test "a point finds its emoji, scrolled or not" {
+    let k: Picker = page(200)
+    assert k.item_at(LEFT + 45, VIEW_TOP + 31) == .Some(1)
+    assert k.item_at(LEFT + 45, VIEW_TOP + 5) == .None
+    assert k.item_at(LEFT - 1, VIEW_TOP + 31) == .None
+    k.scroll_by(44)
+    assert k.item_at(LEFT + 45, VIEW_TOP + 31) == .Some(11)
+    k.scroll_by(100000)
+    assert k.item_at(LEFT + 1, VIEW_BOTTOM - 12) == .Some(190)
+}
+
+test "messages are framed the way Wayland wants" {
+    let w: Wire = Wire { fd: -1, mem: std.ffi.MutPtr.null<u8>(), out: [], input: [], fds: [] }
+    w.begin(3, 2)
+    w.text("abcd")
+    w.end()
+    assert w.out.len() == 20
+    assert std.bytes.load_u32_le(w.out, 4) == 20 << 16 | 2
+    w.input = w.out.clone()
+    assert w.event(8).is_none()
+    let .Some(e) = w.event(0) else { return }
+    assert w.arg_text(e, 0) == "abcd"
+}

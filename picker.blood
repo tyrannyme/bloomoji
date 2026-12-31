@@ -1,0 +1,305 @@
+/// What is on show: the list, the search, the selection and the scroll position.
+namespace bloomoji
+
+// The panel's places, the same ones tools/draw_pictures.py draws. MARGIN is the shadow's.
+pub const MARGIN: i64 = 20
+pub const PAD: i64 = 12
+pub const CELL: i64 = 44
+pub const COLS: u64 = 10
+pub const LEFT: i64 = 32
+pub const PANEL_W: i64 = 464
+pub const PANEL_H: i64 = 486
+pub const TABS_TOP: i64 = 72
+pub const VIEW_TOP: i64 = 114
+pub const VIEW_BOTTOM: i64 = 470
+pub const FOOT_TEXT: i64 = 479
+priv const HEADING: i64 = 30
+
+priv const TEXT: u32 = 0xfcfcfc
+priv const DIM: u32 = 0xa1a9b1
+priv const FOCUS: u32 = 0x3daee9
+
+/// Categories as numbered in the emoji list. The first tab is the recent ones.
+priv const TABS: [u64; 10] = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10]
+priv const TITLES: [str; 10] = [
+    "Recent", "Smileys and emotion", "People and body", "Animals and nature", "Food and drink",
+    "Travel and places", "Activities", "Objects", "Symbols", "Flags",
+]
+
+/// A line of the list: a heading, or up to ten emoji starting at `first`.
+@derive(Copy)
+pub struct Row { y: i64, heading: bool, tab: u64, first: u64, count: u64 }
+
+pub struct Picker {
+    recent: Vec<u64>
+    items: Vec<u64>
+    rows: Vec<Row>
+    query: str
+    /// Whose skin tones are on show.
+    tones_of: Option<u64>
+    selected: u64 = 0
+    scroll: i64 = 0
+    height: i64 = 0
+}
+
+pub fn Picker.new(d: [u8], p: Pictures, move recent: Vec<u64>) -> Picker {
+    let k: Picker = Picker { recent: move recent, items: [], rows: [], query: "", tones_of: .None }
+    k.fill(d, p)
+    k
+}
+
+/// Builds the list again, after the search or the skin tone choice changed.
+pub fn Picker.fill(mut k: Picker, d: [u8], p: Pictures) {
+    k.items.clear()
+    k.rows.clear()
+    k.height = 0
+    k.selected = 0
+    k.scroll = 0
+    if k.tones_of is .Some(e) {
+        k.items.push(e)
+        let (first, count) = p.tones(d, e)
+        for i in first..first + count { k.items.push(i) }
+        k.lay(0, 0)
+        return
+    }
+    if k.query.trim().len() > 0 {
+        k.items = found(d, p, k.query, k.recent)
+        k.lay(0, 0)
+        return
+    }
+    for e in k.recent { k.items.push(e) }
+    if k.items.len() > 0 { k.lay(0, 0) }
+    let from: u64 = k.items.len()
+    let tab: u64 = 1
+    for e in 0..p.plain {
+        if tab + 1 < 10 && p.category(d, e) >= TABS[tab + 1] {
+            k.lay(tab, from)
+            from = k.items.len()
+            tab += 1
+        }
+        k.items.push(e)
+    }
+    k.lay(tab, from)
+}
+
+/// Adds the lines for the items from `from` on, under tab `tab`'s heading.
+pub fn Picker.lay(mut k: Picker, tab: u64, from: u64) {
+    k.rows.push(Row { y: k.height, heading: true, tab, first: from, count: 0 })
+    k.height += HEADING
+    let at: u64 = from
+    while at < k.items.len() {
+        let count: u64 = std.num.min(k.items.len() - at, COLS)
+        k.rows.push(Row { y: k.height, heading: false, tab, first: at, count })
+        k.height += CELL
+        at += count
+    }
+}
+
+/// The emoji that match, best first, and the recent ones first among equals.
+pub fn found(d: [u8], p: Pictures, query: str, recent: Vec<u64>) -> Vec<u64> {
+    let words: Vec<str> = []
+    for w in query.split(" ") { if w.len() > 0 { words.push(" $w") } }
+    let groups: Vec<Vec<u64>> = Vec.filled(5, [])
+    for i in 0..recent.len() + p.plain {
+        let e: u64 = if i < recent.len() { recent[i] } else { i - recent.len() }
+        if i >= recent.len() && recent.contains(e) { continue }
+        let s: [u8] = p.search(d, e)
+        let worst: u64 = 0
+        for w in words {
+            let r: u64 = rank(s, w)
+            if r > worst { worst = r }
+            if worst == 5 { break }
+        }
+        if worst < 5 { groups[worst].push(e) }
+    }
+    let out: Vec<u64> = []
+    for g in groups { out.append_copy(g) }
+    out
+}
+
+/// How well one word, given with a space before it, fits an emoji: 0 best, 5 not at all.
+/// Words of the name come before the other words, whole words before the start of one.
+pub fn rank(s: [u8], word: [u8]) -> u64 {
+    let best: u64 = 5
+    let in_name: bool = true
+    let i: u64 = 0
+    while i + word.len() <= s.len() {
+        if s[i] == 10 { in_name = false }
+        if s[i] == 32 && s[i..i + word.len()] == word {
+            let end: u64 = i + word.len()
+            let whole: bool = end == s.len() || s[end] == 32 || s[end] == 10
+            let r: u64 = if in_name && whole && i == 0 { 0 } else if in_name && whole { 1 }
+                else if whole { 2 } else if in_name { 3 } else { 4 }
+            if r < best { best = r }
+        }
+        i += 1
+    }
+    best
+}
+
+// ---- moving about ----
+
+priv fn Picker.furthest(k: Picker) -> i64 { std.num.max(k.height + 8 - (VIEW_BOTTOM - VIEW_TOP), 0) }
+
+pub fn Picker.scroll_by(mut k: Picker, by: i64) {
+    k.scroll = std.num.clamp(k.scroll + by, 0, k.furthest())
+}
+
+priv fn Picker.row_of(k: Picker, item: u64) -> u64 {
+    for i in 0..k.rows.len() {
+        let r: Row = k.rows[i]
+        if !r.heading && item >= r.first && item < r.first + r.count { return i }
+    }
+    0
+}
+
+/// Selects an item and scrolls until it shows.
+pub fn Picker.select(mut k: Picker, item: u64) {
+    if item >= k.items.len() { return }
+    k.selected = item
+    let i: u64 = k.row_of(item)
+    let r: Row = k.rows[i]
+    let top: i64 = if i == 1 { 0 } else { r.y }
+    if top < k.scroll { k.scroll = top }
+    let low: i64 = r.y + CELL + 4 - (VIEW_BOTTOM - VIEW_TOP)
+    if low > k.scroll { k.scroll = low }
+}
+
+pub fn Picker.step(mut k: Picker, by: i64) {
+    let to: i64 = k.selected.to_i64() + by
+    if to >= 0 { k.select(to.to_u64()) }
+}
+
+/// Moves up or down `by` lines of emoji, staying in the same column.
+pub fn Picker.step_rows(mut k: Picker, by: i64) {
+    if k.items.len() == 0 { return }
+    let i: i64 = k.row_of(k.selected).to_i64()
+    let col: u64 = k.selected - k.rows[i.to_u64()].first
+    let left: i64 = std.num.max(by, -by)
+    let way: i64 = if by < 0 { -1 } else { 1 }
+    let at: i64 = i
+    let best: i64 = i
+    while left > 0 {
+        at += way
+        if at < 0 || at >= k.rows.len().to_i64() { break }
+        if k.rows[at.to_u64()].heading { continue }
+        best = at
+        left -= 1
+    }
+    let r: Row = k.rows[best.to_u64()]
+    k.select(r.first + std.num.min(col, r.count - 1))
+}
+
+/// The tab whose emoji are at the top of the list.
+pub fn Picker.tab(k: Picker) -> u64 {
+    let tab: u64 = 0
+    for r in k.rows { if r.y <= k.scroll + 40 { tab = r.tab } }
+    tab
+}
+
+/// Whether the list is a search result or skin tones, without tabs.
+pub fn Picker.narrowed(k: Picker) -> bool { k.tones_of.is_some() || k.query.trim().len() > 0 }
+
+pub fn Picker.go_to_tab(mut k: Picker, d: [u8], p: Pictures, tab: u64) {
+    if k.narrowed() {
+        k.query = ""
+        k.tones_of = .None
+        k.fill(d, p)
+    }
+    for i in 0..k.rows.len() {
+        let r: Row = k.rows[i]
+        if r.heading && r.tab == tab {
+            k.scroll = std.num.min(r.y, k.furthest())
+            k.selected = r.first
+            return
+        }
+    }
+}
+
+/// The tab at a point of the window.
+pub fn Picker.tab_at(k: Picker, x: i64, y: i64) -> Option<u64> {
+    if y < TABS_TOP || y >= VIEW_TOP - 2 || x < LEFT || x >= LEFT + 10 * CELL { return .None }
+    .Some(((x - LEFT) / CELL).to_u64())
+}
+
+/// The item at a point of the window.
+pub fn Picker.item_at(k: Picker, x: i64, y: i64) -> Option<u64> {
+    if y < VIEW_TOP || y >= VIEW_BOTTOM || x < LEFT || x >= LEFT + 10 * CELL { return .None }
+    let inside: i64 = y - VIEW_TOP + k.scroll
+    let col: u64 = ((x - LEFT) / CELL).to_u64()
+    for r in k.rows {
+        if !r.heading && inside >= r.y && inside < r.y + CELL && col < r.count { return .Some(r.first + col) }
+    }
+    .None
+}
+
+// ---- the picture ----
+
+pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) {
+    f.px.clear()
+    f.px.push_bytes(d[p.backdrop..p.backdrop + p.width * p.height * 4])
+    let all: Clip = Clip { top: 0, bottom: p.height.to_i64() }
+    let right: i64 = LEFT + 10 * CELL
+
+    // the search field
+    if k.query.len() == 0 {
+        f.text(d, p, "Search", LEFT + 34, 41, right, DIM, all)
+        f.rect((LEFT + 32).to_u64(), 41, 1, 18, TEXT, all)
+    } else {
+        let end: i64 = f.text(d, p, k.query, LEFT + 34, 41, right, TEXT, all)
+        f.rect((end + 1).to_u64(), 41, 1, 18, TEXT, all)
+    }
+
+    // the tabs
+    let here: u64 = if k.narrowed() { 99 } else { k.tab() }
+    for i in 0u64..10u64 {
+        let x: i64 = LEFT + i.to_i64() * CELL
+        let on: bool = i == here
+        if on && p.glyph(d, 0xe102) is .Some(g) { f.shape(d, g, x + 2, TABS_TOP + 1, FOCUS, 64, all) }
+        if p.glyph(d, 0xe000 + TABS[i].to_u32()) is .Some(g) {
+            f.shape(d, g, x + 12, TABS_TOP + 7, if on { TEXT } else { DIM }, 255, all)
+        }
+    }
+
+    // the list
+    let view_: Clip = Clip { top: VIEW_TOP, bottom: VIEW_BOTTOM }
+    for r in k.rows {
+        let y: i64 = VIEW_TOP + r.y - k.scroll
+        if y >= VIEW_BOTTOM { break }
+        if y + CELL <= VIEW_TOP { continue }
+        if r.heading {
+            let title: str = if k.tones_of.is_some() { "Skin tones" }
+                else if !k.narrowed() { TITLES[r.tab].clone() }
+                else if k.items.len() == 0 { "Nothing found" }
+                else { "Found ${k.items.len()}" }
+            f.text(d, p, title, LEFT + 6, y + 8, right, DIM, view_)
+            continue
+        }
+        for c in 0..r.count {
+            let x: i64 = LEFT + c.to_i64() * CELL
+            let item: u64 = r.first + c
+            if item == k.selected {
+                if p.glyph(d, 0xe100) is .Some(g) { f.shape(d, g, x + 1, y + 1, FOCUS, 77, view_) }
+                if p.glyph(d, 0xe101) is .Some(g) { f.shape(d, g, x + 1, y + 1, FOCUS, 255, view_) }
+            }
+            f.tile(d, p.tile(k.items[item]), x + 6, y + 6, view_)
+        }
+    }
+
+    // how far down the list is
+    let shown: i64 = VIEW_BOTTOM - VIEW_TOP
+    if k.height > shown {
+        let size: i64 = std.num.max(shown * shown / k.height, 24)
+        let y: i64 = VIEW_TOP + (shown - size) * k.scroll / std.num.max(k.furthest(), 1)
+        f.rect((MARGIN + PANEL_W - 7).to_u64(), y + 2, 3, size - 4, 0x5b6167, view_)
+    }
+
+    // the name
+    if k.selected < k.items.len() {
+        let e: u64 = k.items[k.selected]
+        let hint: bool = k.tones_of.is_none() && p.tones(d, e).1 > 0
+        let name: str = std.text.from_utf8_slice(p.name(d, e)) ?? ""
+        f.text(d, p, name, LEFT + 6, FOOT_TEXT, if hint { right - 150 } else { right }, TEXT, all)
+        if hint { let _ = f.text(d, p, "Right-click: skin tones", right - 148, FOOT_TEXT, right + 12, DIM, all) }
+    }
+}

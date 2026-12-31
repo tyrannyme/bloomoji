@@ -1,0 +1,92 @@
+/// The drawn-in-advance pictures and the emoji list, which sit at the end of the program's own
+/// file. `tools/draw_pictures.py` makes them and says how they are laid out.
+namespace bloomoji
+
+pub const TILE: u64 = 32
+
+priv const MAGIC: u32 = 0x4a4d4c42
+
+@derive(Copy)
+pub struct Pictures {
+    count: u64
+    /// Emoji without a skin tone; the ones with a tone come after them.
+    plain: u64
+    priv entries: u64
+    priv strings: u64
+    priv glyphs: u64
+    priv glyph_table: u64
+    coverage: u64
+    backdrop: u64
+    width: u64
+    height: u64
+    priv tiles: u64
+    ascent: i64
+}
+
+@derive(Copy)
+pub struct Glyph { advance: i64, left: i64, top: i64, width: u64, height: u64, bits: u64 }
+
+pub fn number(d: [u8], at: u64) -> u32 { std.bytes.load_u32_le(d, at) }
+
+pub fn Pictures.read(d: [u8]) -> Option<Pictures> {
+    if d.len() < 64 || number(d, 0) != MAGIC { return .None }
+    let n: [u64; 13] = [0u64; 13]
+    for i in 0u64..13u64 { n[i] = number(d, i * 4).to_u64() }
+    .Some(Pictures {
+        count: n[1], entries: n[2], strings: n[3], glyphs: n[4], glyph_table: n[5], coverage: n[6],
+        backdrop: n[7], width: n[8], height: n[9], tiles: n[10], ascent: n[11].to_i64(), plain: n[12],
+    })
+}
+
+priv fn Pictures.field(p: Pictures, d: [u8], emoji: u64, i: u64) -> u64 {
+    number(d, p.entries + emoji * 40 + i * 4).to_u64()
+}
+
+priv fn Pictures.string(p: Pictures, d: [u8], emoji: u64, i: u64) -> [u8] {
+    let at: u64 = p.strings + p.field(d, emoji, i)
+    d[at..at + p.field(d, emoji, i + 1)]
+}
+
+/// The emoji itself, as text.
+pub fn Pictures.emoji(p: Pictures, d: [u8], emoji: u64) -> [u8] { p.string(d, emoji, 0) }
+
+pub fn Pictures.name(p: Pictures, d: [u8], emoji: u64) -> [u8] { p.string(d, emoji, 2) }
+
+/// `" name words\n other words"`, lower case, no accents.
+pub fn Pictures.search(p: Pictures, d: [u8], emoji: u64) -> [u8] { p.string(d, emoji, 4) }
+
+pub fn Pictures.category(p: Pictures, d: [u8], emoji: u64) -> u64 { p.field(d, emoji, 6) }
+
+/// The first emoji with a skin tone of this one, and how many there are.
+pub fn Pictures.tones(p: Pictures, d: [u8], emoji: u64) -> (u64, u64) {
+    (p.field(d, emoji, 7), p.field(d, emoji, 8))
+}
+
+pub fn Pictures.tile(p: Pictures, emoji: u64) -> u64 { p.tiles + emoji * TILE * TILE * 4 }
+
+pub fn Pictures.glyph(p: Pictures, d: [u8], code: u32) -> Option<Glyph> {
+    let lo: u64 = 0
+    let hi: u64 = p.glyphs
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let at: u64 = p.glyph_table + mid * 28
+        let c: u32 = number(d, at)
+        if c == code {
+            return .Some(Glyph {
+                advance: number(d, at + 4).to_i64(), left: number(d, at + 8).to_i32().to_i64(),
+                top: number(d, at + 12).to_i32().to_i64(), width: number(d, at + 16).to_u64(),
+                height: number(d, at + 20).to_u64(), bits: p.coverage + number(d, at + 24).to_u64(),
+            })
+        }
+        if c < code { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Finds an emoji by its text.
+pub fn Pictures.find(p: Pictures, d: [u8], text: [u8]) -> Option<u64> {
+    for i in 0..p.count {
+        if p.emoji(d, i) == text { return .Some(i) }
+    }
+    .None
+}

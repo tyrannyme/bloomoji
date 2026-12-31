@@ -1,0 +1,89 @@
+/// Pixels: a frame of premultiplied ARGB, and what Bloomoji paints on it.
+namespace bloomoji
+
+pub struct Frame { width: u64, height: u64, px: Vec<u8> }
+
+/// Rows a drawing may touch.
+@derive(Copy)
+pub struct Clip { top: i64, bottom: i64 }
+
+@inline
+priv fn over(dst: u32, src: u32) -> u32 {
+    let a: u32 = src >> 24
+    if a == 255 { return src }
+    if a == 0 { return dst }
+    let rest: u32 = 255 - a
+    let rb: u32 = (dst & 0xff00ff) * rest + 0x800080
+    let ag: u32 = (dst >> 8 & 0xff00ff) * rest + 0x800080
+    let rb2: u32 = (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff
+    let ag2: u32 = ag + (ag >> 8 & 0xff00ff) & 0xff00ff00
+    src + (rb2 | ag2)
+}
+
+/// Colour `rgb` with coverage `a`, premultiplied.
+@inline
+priv fn tint(rgb: u32, a: u32) -> u32 {
+    let rb: u32 = (rgb & 0xff00ff) * a + 0x800080
+    let g: u32 = (rgb >> 8 & 0xff) * a + 0x80
+    a << 24 | (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff | (g + (g >> 8)) >> 8 << 8
+}
+
+pub fn Frame.tile(mut f: Frame, d: [u8], at: u64, x: i64, y: i64, clip: Clip) {
+    if x < 0 { return }
+    for row in 0..TILE {
+        let py: i64 = y + row.to_i64()
+        if py < clip.top || py >= clip.bottom { continue }
+        let to: u64 = (py.to_u64() * f.width + x.to_u64()) * 4
+        let src: [u8] = d[at + row * TILE * 4..at + (row + 1) * TILE * 4]
+        let dst: [u8] = f.px.slice_mut(to, to + TILE * 4)
+        for i in 0..TILE {
+            let s: u32 = std.bytes.load_u32_le(src, i * 4)
+            if s != 0 { std.bytes.store_u32_le_slice(mut dst, i * 4, over(std.bytes.load_u32_le(dst, i * 4), s)) }
+        }
+    }
+}
+
+/// Paints a shape in one colour. `strength` is 0 to 255.
+pub fn Frame.shape(mut f: Frame, d: [u8], g: Glyph, x: i64, y: i64, rgb: u32, strength: u32, clip: Clip) {
+    for row in 0..g.height {
+        let py: i64 = y + g.top + row.to_i64()
+        if py < clip.top || py >= clip.bottom { continue }
+        for col in 0..g.width {
+            let px: i64 = x + g.left + col.to_i64()
+            let c: u32 = d[g.bits + row * g.width + col].to_u32() * strength / 255
+            if c == 0 || px < 0 || px >= f.width.to_i64() { continue }
+            let to: u64 = (py.to_u64() * f.width + px.to_u64()) * 4
+            let old: u32 = std.bytes.load_u32_le(f.px, to)
+            std.bytes.store_u32_le_slice(mut f.px, to, over(old, tint(rgb, c)))
+        }
+    }
+}
+
+pub fn Frame.rect(mut f: Frame, x: u64, y: i64, w: u64, h: i64, rgb: u32, clip: Clip) {
+    let from: i64 = std.num.max(y, clip.top)
+    let to: i64 = std.num.min(y + h, clip.bottom)
+    let row: i64 = from
+    while row < to {
+        for col in x..x + w {
+            std.bytes.store_u32_le_slice(mut f.px, (row.to_u64() * f.width + col) * 4, 0xff000000 | rgb)
+        }
+        row += 1
+    }
+}
+
+/// Writes text with its left edge at `x` and its line's top at `y`. Stops before `right`, with
+/// an ellipsis. Returns where it ended.
+pub fn Frame.text(mut f: Frame, d: [u8], p: Pictures, s: str, x: i64, y: i64, right: i64, rgb: u32, clip: Clip) -> i64 {
+    let at: i64 = x
+    for c in s.chars() {
+        let code: u32 = c
+        let .Some(g) = p.glyph(d, code) else { continue }
+        if at + g.advance > right - 12 {
+            if p.glyph(d, 0x2026) is .Some(dots) { f.shape(d, dots, at, y, rgb, 255, clip) }
+            return right
+        }
+        f.shape(d, g, at, y, rgb, 255, clip)
+        at += g.advance
+    }
+    at
+}

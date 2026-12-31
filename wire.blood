@@ -1,0 +1,161 @@
+/// The Wayland protocol, spoken straight over its socket.
+///
+/// A message is `object: u32`, `size << 16 | opcode: u32`, then its arguments. File descriptors
+/// travel beside the bytes, in order.
+namespace bloomoji
+
+/// Where things sit in the block of C memory that `sendmsg` and `recvmsg` work with.
+priv const IOV: u64 = 64
+priv const CONTROL: u64 = 128
+priv const CONTROL_SIZE: u64 = 256
+priv const DATA: u64 = 512
+priv const DATA_SIZE: u64 = 32768
+
+pub struct Wire {
+    priv fd: i32
+    priv mem: std.ffi.MutPtr<u8>
+    /// Messages waiting to be sent.
+    out: Vec<u8>
+    /// Bytes received and not read yet.
+    input: Vec<u8>
+    /// File descriptors received and not used yet.
+    fds: Vec<i32>
+    priv start: u64 = 0
+}
+
+/// One message from the desktop: its arguments are `wire.input[at..end]`.
+@derive(Copy)
+pub struct Event { object: u32, op: u32, at: u64, end: u64 }
+
+pub fn Wire.connect(path: str) -> Wire needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    let fd: i32 = std.os.into_raw(move std.os.unix_connect(path)?)
+    Wire { fd, mem: Sys.calloc(1, DATA + DATA_SIZE), out: [], input: [], fds: [] }
+}
+
+/// Starts a message. Finish it with [`Wire.end`].
+pub fn Wire.begin(mut w: Wire, object: u32, op: u32) {
+    w.start = w.out.len()
+    w.out.push_u32_le(object)
+    w.out.push_u32_le(op)
+}
+
+pub fn Wire.end(mut w: Wire) {
+    let size: u32 = (w.out.len() - w.start).to_u32()
+    let op: u32 = std.bytes.load_u32_le(w.out, w.start + 4)
+    w.out.put_u32_le(w.start + 4, size << 16 | op)
+}
+
+/// Sends a message whose arguments are all numbers.
+pub fn Wire.call(mut w: Wire, object: u32, op: u32, args: [u32]) {
+    w.begin(object, op)
+    for a in args { w.out.push_u32_le(a) }
+    w.end()
+}
+
+/// Adds a text argument.
+pub fn Wire.text(mut w: Wire, s: str) {
+    w.out.push_u32_le((s.len() + 1).to_u32())
+    w.out.push_str(s)
+    w.out.push_byte(0)
+    while w.out.len() % 4 != 0 { w.out.push_byte(0) }
+}
+
+/// Sends everything waiting, with `fd` beside it when there is one.
+pub fn Wire.flush(mut w: Wire, fd: Option<i32>) needs { std.Unsafe, Sys } fails { std.os.Errno } {
+    let sent: u64 = 0
+    let extra: Option<i32> = fd
+    while sent < w.out.len() {
+        let n: u64 = std.num.min(w.out.len() - sent, DATA_SIZE)
+        for i in 0..n { w.mem.write_at(DATA + i, w.out[sent + i]) }
+        w.header(n, if extra is .Some(_) { 24u64 } else { 0u64 })
+        if extra is .Some(raw) {
+            w.put64(CONTROL, 20)
+            w.put32(CONTROL + 8, 1)
+            w.put32(CONTROL + 12, 1)
+            w.put32(CONTROL + 16, raw.to_u32())
+        }
+        sent += Sys.sendmsg(w.fd, w.mem, std.os.MSG_NOSIGNAL)?.to_u64()
+        extra = .None
+    }
+    w.out.clear()
+}
+
+/// Waits up to `timeout` milliseconds (`-1`: for ever) and takes in what arrived.
+/// Returns false when nothing did.
+pub fn Wire.receive(mut w: Wire, timeout: i32) -> bool needs { std.Unsafe, Sys } fails { std.os.Errno } {
+    let p: PollFd = PollFd { fd: w.fd, events: 1, revents: 0 }
+    if Sys.poll(mut p, 1, timeout) <= 0 { return false }
+    w.header(DATA_SIZE, CONTROL_SIZE)
+    let n: u64 = Sys.recvmsg(w.fd, w.mem, 0x40000000)?.to_u64()
+    if n == 0 { fail std.os.Errno { code: 32 } }
+    for i in 0..n { w.input.push(w.mem.read_at(DATA + i)) }
+    let at: u64 = CONTROL
+    let end: u64 = CONTROL + w.get64(40)
+    while at + 16 <= end {
+        let size: u64 = w.get64(at)
+        if size < 16 { break }
+        if w.get32(at + 8) == 1 && w.get32(at + 12) == 1 {
+            for i in 0..(size - 16) / 4 { w.fds.push(w.get32(at + 16 + i * 4).to_i32()) }
+        }
+        at += (size + 7) / 8 * 8
+    }
+    true
+}
+
+/// The message at `at` in the input, once all of it is here.
+pub fn Wire.event(w: Wire, at: u64) -> Option<Event> {
+    if at + 8 > w.input.len() { return .None }
+    let word: u32 = std.bytes.load_u32_le(w.input, at + 4)
+    let size: u64 = (word >> 16).to_u64()
+    if size < 8 || at + size > w.input.len() { return .None }
+    .Some(Event { object: std.bytes.load_u32_le(w.input, at), op: word & 0xffff, at: at + 8, end: at + size })
+}
+
+/// Number argument `i` of a message.
+pub fn Wire.arg(w: Wire, e: Event, i: u64) -> u32 {
+    std.bytes.load_u32_le(w.input, e.at + i * 4)
+}
+
+/// The text argument that starts at number `i`.
+pub fn Wire.arg_text(w: Wire, e: Event, i: u64) -> str {
+    let len: u64 = w.arg(e, i).to_u64()
+    if len == 0 { return "" }
+    let from: u64 = e.at + i * 4 + 4
+    std.text.from_utf8_slice(w.input.view_range(from, from + len - 1)) ?? ""
+}
+
+/// The next file descriptor that came in.
+pub fn Wire.take_fd(mut w: Wire) -> i32 {
+    w.fds.remove(0) ?? -1
+}
+
+// ---- C memory ----
+
+priv fn Wire.header(mut w: Wire, len: u64, control: u64) needs { std.Unsafe } {
+    let base: u64 = w.mem.raw()
+    for i in 0u64..7u64 { w.put64(i * 8, 0) }
+    w.put64(16, base + IOV)
+    w.put64(24, 1)
+    w.put64(32, if control > 0 { base + CONTROL } else { 0 })
+    w.put64(40, control)
+    w.put64(IOV, base + DATA)
+    w.put64(IOV + 8, len)
+}
+
+priv fn Wire.put64(mut w: Wire, at: u64, v: u64) needs { std.Unsafe } {
+    for i in 0u64..8u64 { w.mem.write_at(at + i, (v >> (i * 8) & 0xff).to_u8()) }
+}
+
+priv fn Wire.put32(mut w: Wire, at: u64, v: u32) needs { std.Unsafe } {
+    for i in 0u64..4u64 { w.mem.write_at(at + i, (v >> (i.to_u32() * 8) & 0xff).to_u8()) }
+}
+
+priv fn Wire.get64(w: Wire, at: u64) -> u64 needs { std.Unsafe } {
+    let v: u64 = 0
+    for i in 0u64..8u64 { v = v | w.mem.read_at(at + i).to_u64() << (i * 8) }
+    v
+}
+
+priv fn Wire.get32(w: Wire, at: u64) -> u32 needs { std.Unsafe } {
+    (w.get64(at) & 0xffffffff).to_u32()
+}

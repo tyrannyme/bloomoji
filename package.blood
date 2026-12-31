@@ -1,0 +1,8 @@
+Package {
+    name: "bloomoji"
+    version: "0.1.0"
+    entry: "bloomoji.main"
+    ffi: Ffi {
+        symbols: ["calloc", "memfd_create", "poll", "pwrite", "recvmsg", "sendmsg"]
+    }
+}

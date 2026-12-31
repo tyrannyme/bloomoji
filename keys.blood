@@ -1,0 +1,90 @@
+/// Which key does what, read from the keyboard layout the desktop sends.
+namespace bloomoji
+
+// The key symbols that do something, as X11 numbers them.
+pub const BACKSPACE: u32 = 0xff08
+pub const TAB: u32 = 0xff09
+pub const BACK_TAB: u32 = 0xfe20
+pub const RETURN: u32 = 0xff0d
+pub const ESCAPE: u32 = 0xff1b
+pub const HOME: u32 = 0xff50
+pub const ARROW_LEFT: u32 = 0xff51
+pub const ARROW_UP: u32 = 0xff52
+pub const ARROW_RIGHT: u32 = 0xff53
+pub const ARROW_DOWN: u32 = 0xff54
+pub const PAGE_UP: u32 = 0xff55
+pub const PAGE_DOWN: u32 = 0xff56
+pub const END: u32 = 0xff57
+pub const KEYPAD_ENTER: u32 = 0xff8d
+
+/// The symbol of key `code` on layout number `group`. `mods` are the held modifiers.
+///
+/// The layout is text: `<AD01> = 24;` names a key, and `key <AD01> { [ 0x71, 0x51 ] };` lists its
+/// symbols, plain and with Shift, once for each layout.
+pub fn key_symbol(keymap: str, code: u32, group: u64, mods: u32) -> Option<u32> {
+    let mark: u64 = keymap.find("> = ${code + 8};") ?? { return .None }
+    let open: u64 = mark
+    while open > 0 && keymap.byte(open) != 60 { open -= 1 }
+    let id: str = keymap[open..mark + 1].clone()
+    let key: u64 = keymap.find("key $id") ?? { return .None }
+    let stop: u64 = keymap.find_from("};", key) ?? { return .None }
+    let lists: Vec<Vec<u32>> = []
+    let i: u64 = key
+    while i < stop {
+        // A `[` right after a letter is an index, as in `symbols[1]`.
+        if keymap.byte(i) == 91 && !is_letter(keymap.byte(i - 1)) {
+            let list: Vec<u32> = []
+            i += 1
+            while i < stop && keymap.byte(i) != 93 {
+                let from: u64 = i
+                while i < stop && is_name_byte(keymap.byte(i)) { i += 1 }
+                if i > from { list.push(symbol(keymap[from..i].clone())) } else { i += 1 }
+            }
+            if list.len() > 0 { lists.push(move list) }
+        }
+        i += 1
+    }
+    if lists.len() == 0 { return .None }
+    let list: view Vec<u32> = lists[if group < lists.len() { group } else { 0 }]
+    // On the keypad, Num Lock does what Shift does elsewhere.
+    let keypad: bool = list[0] >= 0xff95 && list[0] <= 0xff9f
+    let second: bool = if keypad { mods & 0x10 != 0 } else { mods & 1 != 0 }
+    .Some(if second && list.len() > 1 { list[1] } else { list[0] })
+}
+
+priv fn is_letter(b: u8) -> bool { b >= 97 && b <= 122 || b >= 65 && b <= 90 }
+priv fn is_name_byte(b: u8) -> bool { b > 32 && b != 44 && b != 93 }
+
+/// A symbol's number from how the layout writes it: `0x61`, `a`, or `Escape`.
+priv fn symbol(s: str) -> u32 {
+    if s.starts_with("0x") {
+        let v: u32 = 0
+        for i in 2..s.len() {
+            let b: u32 = s.byte(i).to_u32()
+            v = v << 4 | if b >= 97 { b - 87 } else if b >= 65 { b - 55 } else { b - 48 }
+        }
+        return v
+    }
+    if s.len() == 1 { return s.byte(0).to_u32() }
+    match s {
+        "BackSpace" => BACKSPACE, "Tab" => TAB, "ISO_Left_Tab" => BACK_TAB, "Return" => RETURN,
+        "Escape" => ESCAPE, "Home" => HOME, "Left" => ARROW_LEFT, "Up" => ARROW_UP, "Right" => ARROW_RIGHT,
+        "Down" => ARROW_DOWN, "Prior" => PAGE_UP, "Next" => PAGE_DOWN, "End" => END,
+        "KP_Enter" => KEYPAD_ENTER, "space" => 32, "minus" => 45, _ => 0,
+    }
+}
+
+/// The letter, digit or space a symbol adds to the search: lower case, no accents.
+pub fn typed(symbol: u32) -> Option<u8> {
+    let s: u32 = symbol
+    if s >= 0xffb0 && s <= 0xffb9 { return .Some((s - 0xffb0 + 48).to_u8()) }
+    if s >= 65 && s <= 90 || s >= 0xc0 && s <= 0xde { s += 32 }
+    if s >= 97 && s <= 122 || s >= 48 && s <= 57 { return .Some(s.to_u8()) }
+    if s == 32 || s == 45 { return .Some(32) }
+    if s >= 0xe0 && s <= 0xfd {
+        let plain: str = "aaaaaaaceeeeiiiidnooooo-ouuuuy"
+        let b: u8 = plain.byte((s - 0xe0).to_u64())
+        if b != 45 { return .Some(b) }
+    }
+    .None
+}

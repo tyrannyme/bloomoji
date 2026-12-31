@@ -1,0 +1,474 @@
+/// Bloomoji: an emoji selector that opens, copies and closes before you notice.
+///
+/// It talks to the desktop directly (see `wire.blood`) and shows pictures that were drawn when it
+/// was built (see `pictures.blood`), so there is nothing to load.
+namespace bloomoji
+
+/// Objects both sides know by number. The desktop wants new numbers in order, so these are the
+/// order things are made in.
+priv const DISPLAY: u32 = 1
+priv const REGISTRY: u32 = 2
+priv const SYNC: u32 = 3
+priv const COMPOSITOR: u32 = 4
+priv const SHM: u32 = 5
+priv const SEAT: u32 = 6
+priv const LAYERS: u32 = 7
+priv const DATA_MANAGER: u32 = 8
+priv const CURSORS: u32 = 9
+priv const DATA_DEVICE: u32 = 10
+priv const SURFACE: u32 = 11
+priv const REGION: u32 = 12
+priv const LAYER: u32 = 13
+priv const POOL: u32 = 14
+priv const BUFFER: u32 = 15 // and 16
+priv const FIRST_FREE: u32 = 17
+
+priv const INTERFACES: [str; 6] = [
+    "wl_compositor", "wl_shm", "wl_seat", "zwlr_layer_shell_v1", "wl_data_device_manager",
+    "wp_cursor_shape_manager_v1",
+]
+priv const VERSIONS: [u32; 6] = [4, 1, 5, 4, 3, 1]
+
+/// The names programs ask for text by. The last three are for X11 programs.
+priv const TEXT_TYPES: [str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"]
+
+priv const RECENT_KEPT: u64 = 30
+
+priv enum Phase { Open, Copied, Closed }
+
+priv struct App {
+    wire: Wire
+    pics: Pictures
+    picker: Picker
+    frame: Frame
+    memory: i32
+    phase: Phase = .Open
+    times: bool
+    globals: [u32; 6]
+    ready: bool = false
+    dirty: bool = false
+    busy: [bool; 2]
+    next_id: u32 = FIRST_FREE
+    pointer: u32 = 0
+    keyboard: u32 = 0
+    shape: u32 = 0
+    source: u32 = 0
+    x: i64 = 0
+    y: i64 = 0
+    wheel: bool = false
+    keymap: str
+    keymap_fd: i32 = -1
+    keymap_size: u64 = 0
+    group: u64 = 0
+    mods: u32 = 0
+    held: u32 = 0
+    repeat_at: u64 = 0
+    repeat_every: u64 = 40
+    repeat_delay: u64 = 600
+    chosen: Vec<u8>
+    served: bool = false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Sys, std.Unsafe } {
+        try {
+            run()?
+            0
+        } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("bloomoji: the desktop closed the connection or refused it (error $code)")
+                1
+            }
+            Unsupported { what } => { std.sys.Stdio.eprintln("bloomoji: $what"); 1 }
+        }
+    }
+}
+
+/// Something this program can't do without is missing.
+pub struct Unsupported { what: str }
+
+priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Sys, std.Unsafe } fails { std.os.Errno, Unsupported } {
+    let times: bool = std.os.args().contains("--times")
+    let display: str = std.os.env("WAYLAND_DISPLAY") ?? "wayland-0"
+    let path: str = if display.starts_with("/") { display } else {
+        let dir: str = std.os.env("XDG_RUNTIME_DIR") ?? { fail Unsupported { what: "this is not a Wayland desktop" } }
+        "$dir/$display"
+    }
+    let wire: Wire = Wire.connect(path)?
+    wire.call(DISPLAY, 1, [REGISTRY])
+    wire.call(DISPLAY, 0, [SYNC])
+    wire.flush(.None)?
+
+    // While the desktop answers, paint the first picture.
+    let map: std.ReadMap = open_pictures()?
+    defer close_map(move map)
+    let d: [u8] = map.view_of()
+    let .Some(pics) = Pictures.read(d) else { fail Unsupported { what: "the pictures are missing from the program" } }
+    let state: str = recent_path()
+    let picker: Picker = Picker.new(d, pics, move read_recent(d, pics, state))
+    let size: u64 = pics.width * pics.height * 4
+    let memory: i32 = Sys.memfd(c"bloomoji", 1)?
+    let frame: Frame = Frame { width: pics.width, height: pics.height, px: Vec.with_capacity<u8>(size) }
+    let a: App = App {
+        wire: move wire, pics, picker: move picker, frame: move frame, memory, times,
+        globals: [0u32; 6], busy: [false, false], keymap: "", chosen: [],
+    }
+
+    a.paint_into(d, 0)?
+
+    while a.phase is .Open {
+        a.wait(d, a.next_wait())?
+        a.repeat(d)?
+        if a.dirty && a.ready && a.phase is .Open { a.show(d)? }
+    }
+    if a.phase is .Copied {
+        remember(d, pics, a.picker.recent, a.chosen, state)
+        // The window is gone. Hand the emoji over, then leave: a clipboard manager keeps it from
+        // here. Without one, stay until something else is copied.
+        while a.phase is .Copied && !a.served { a.wait(d, -1)? }
+        while a.phase is .Copied && a.wait(d, 20)? { }
+    }
+}
+
+priv fn close_map(move m: std.ReadMap) { m.close() ?? () }
+
+/// Opens this program's own file and finds the pictures at its end.
+priv fn open_pictures() -> std.ReadMap needs { std.os.Libc } fails { std.os.Errno, Unsupported } {
+    let fd: std.os.Fd = std.os.open("/proc/self/exe", std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+    defer close_fd(move fd)
+    let size: u64 = fd.lseek(0, 2)?
+    let tail: [u8; 16] = [0u8; 16]
+    let _ = fd.pread(mut tail, size - 16)?
+    let start: u64 = std.bytes.load_u64_le(tail, 0)
+    if std.bytes.load_u64_le(tail, 8) != 0x696a6f6d6f6f6c42 || start >= size {
+        fail Unsupported { what: "the pictures are missing from the program: build it with `just build`" }
+    }
+    std.os.mmap_ro_fd_at(fd.borrow(), start, size - 16 - start)?
+}
+
+priv fn close_fd(move fd: std.os.Fd) needs { std.os.Libc } { std.os.close(move fd) ?? () }
+
+// ---- the recent ones ----
+
+priv fn recent_path() -> str needs { std.sys.Env } {
+    let home: str = std.os.env("HOME") ?? "."
+    let state: str = std.os.env("XDG_STATE_HOME") ?? "$home/.local/state"
+    "$state/bloomoji/recent"
+}
+
+priv fn read_recent(d: [u8], p: Pictures, path: str) -> Vec<u64> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(path) ?? ""
+    let out: Vec<u64> = []
+    for line in text.lines() {
+        if line.len() > 0 && out.len() < RECENT_KEPT && p.find(d, line) is .Some(e) { out.push(e) }
+    }
+    out
+}
+
+/// Puts what was chosen first in the recent ones.
+priv fn remember(d: [u8], p: Pictures, recent: Vec<u64>, chosen: Vec<u8>, path: str) needs { std.sys.Fs } {
+    let out: Vec<u8> = chosen.clone()
+    out.push_byte(10)
+    let kept: u64 = 1
+    for e in recent {
+        if p.emoji(d, e) == chosen.view_of() || kept == RECENT_KEPT { continue }
+        out.push_bytes(p.emoji(d, e))
+        out.push_byte(10)
+        kept += 1
+    }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".") ?? ()
+    std.sys.Fs.write_atomic(path, out) ?? ()
+}
+
+// ---- pictures to the desktop ----
+
+priv fn App.paint_into(mut a: App, d: [u8], buffer: u64) needs { Sys } fails { std.os.Errno } {
+    a.picker.paint(mut a.frame, d, a.pics)
+    let _ = Sys.pwrite(a.memory, a.frame.px, (buffer * a.frame.px.len()).to_i64())?
+}
+
+/// Paints into a buffer the desktop isn't reading, and shows it.
+priv fn App.show(mut a: App, d: [u8]) needs { Sys, std.Unsafe } fails { std.os.Errno } {
+    let i: u64 = if !a.busy[0] { 0 } else if !a.busy[1] { 1 } else { return }
+    a.paint_into(d, i)?
+    a.dirty = false
+    a.attach(i)?
+}
+
+priv fn App.attach(mut a: App, i: u64) needs { Sys, std.Unsafe } fails { std.os.Errno } {
+    a.busy[i] = true
+    a.wire.call(SURFACE, 1, [BUFFER + i.to_u32(), 0, 0])
+    a.wire.call(SURFACE, 9, [0, 0, a.frame.width.to_u32(), a.frame.height.to_u32()])
+    a.wire.call(SURFACE, 6, [])
+    a.wire.flush(.None)?
+}
+
+/// Every global is known: ask for a window.
+priv fn App.open_window(mut a: App) needs { Sys, std.Unsafe } fails { std.os.Errno, Unsupported } {
+    for i in 0u64..6u64 {
+        if a.globals[i] == 0 { fail Unsupported { what: "this desktop has no ${INTERFACES[i]}" } }
+        a.wire.begin(REGISTRY, 0)
+        a.wire.out.push_u32_le(a.globals[i])
+        a.wire.text(INTERFACES[i])
+        a.wire.out.push_u32_le(VERSIONS[i])
+        a.wire.out.push_u32_le(COMPOSITOR + i.to_u32())
+        a.wire.end()
+    }
+    let w: u32 = a.frame.width.to_u32()
+    let h: u32 = a.frame.height.to_u32()
+    a.wire.call(DATA_MANAGER, 1, [DATA_DEVICE, SEAT])
+    a.wire.call(COMPOSITOR, 0, [SURFACE])
+    a.wire.call(COMPOSITOR, 1, [REGION])
+    a.wire.call(REGION, 1, [MARGIN.to_u32(), MARGIN.to_u32(), PANEL_W.to_u32(), PANEL_H.to_u32()])
+    a.wire.call(SURFACE, 5, [REGION])
+    a.wire.begin(LAYERS, 0)
+    for v in [LAYER, SURFACE, 0u32, 3u32] { a.wire.out.push_u32_le(v) }
+    a.wire.text("bloomoji")
+    a.wire.end()
+    a.wire.call(LAYER, 0, [w, h])
+    a.wire.call(LAYER, 4, [2])
+    a.wire.call(SURFACE, 6, [])
+    a.wire.begin(SHM, 0)
+    a.wire.out.push_u32_le(POOL)
+    a.wire.out.push_u32_le(w * h * 8)
+    a.wire.end()
+    for i in 0u32..2u32 { a.wire.call(POOL, 0, [BUFFER + i, i * w * h * 4, w, h, w * 4, 0]) }
+    a.wire.flush(.Some(a.memory))?
+}
+
+/// Copies the selected emoji and takes the window away.
+priv fn App.choose(mut a: App, d: [u8], serial: u32) needs { Sys, std.Unsafe, std.sys.Stdio } fails { std.os.Errno } {
+    if a.picker.selected >= a.picker.items.len() { return }
+    a.chosen = a.pics.emoji(d, a.picker.items[a.picker.selected]).to_vec()
+    a.source = a.new_id()
+    a.wire.call(DATA_MANAGER, 0, [a.source])
+    for t in TEXT_TYPES {
+        a.wire.begin(a.source, 0)
+        a.wire.text(t)
+        a.wire.end()
+    }
+    a.wire.call(DATA_DEVICE, 1, [a.source, serial])
+    a.close()?
+    a.phase = .Copied
+    a.stamp("copied")
+}
+
+priv fn App.close(mut a: App) needs { Sys, std.Unsafe } fails { std.os.Errno } {
+    a.wire.call(LAYER, 7, [])
+    a.wire.call(SURFACE, 0, [])
+    a.wire.flush(.None)?
+    a.phase = .Closed
+}
+
+priv fn App.new_id(mut a: App) -> u32 {
+    a.next_id += 1
+    a.next_id - 1
+}
+
+priv fn App.stamp(a: App, what: str) needs { std.sys.Stdio } {
+    if a.times { std.sys.Stdio.eprintln("$what ${std.perf.now_ns()}") }
+}
+
+// ---- what the desktop says ----
+
+/// Waits for messages and handles them. Returns false when none came in time.
+priv fn App.wait(mut a: App, d: [u8], timeout: i32) -> bool needs { Sys, std.Unsafe, std.os.Libc, std.sys.Stdio } fails { std.os.Errno, Unsupported } {
+    if !a.wire.receive(timeout)? { return false }
+    let at: u64 = 0
+    while a.wire.event(at) is .Some(e) {
+        at = e.end
+        a.handle(d, e)?
+    }
+    a.wire.input.drop_front(at)
+    true
+}
+
+priv fn App.handle(mut a: App, d: [u8], e: Event) needs { Sys, std.Unsafe, std.os.Libc, std.sys.Stdio } fails { std.os.Errno, Unsupported } {
+    let id: u32 = e.object
+    if id == DISPLAY && e.op == 0 {
+        fail Unsupported { what: "the desktop said: ${a.wire.arg_text(e, 2)}" }
+    } else if id == REGISTRY && e.op == 0 {
+        let name: str = a.wire.arg_text(e, 1)
+        for i in 0u64..6u64 { if INTERFACES[i] == name { a.globals[i] = a.wire.arg(e, 0) } }
+    } else if id == SYNC {
+        a.open_window()?
+    } else if id == SEAT && e.op == 0 {
+        a.take_seat(a.wire.arg(e, 0))?
+    } else if id == LAYER && e.op == 0 {
+        a.wire.call(LAYER, 6, [a.wire.arg(e, 0)])
+        if a.ready { a.wire.call(SURFACE, 6, []) } else {
+            a.ready = true
+            a.attach(0)?
+            a.stamp("shown")
+        }
+    } else if id == LAYER && e.op == 1 {
+        if a.phase is .Open { a.phase = .Closed }
+    } else if id == BUFFER || id == BUFFER + 1 {
+        a.busy[(id - BUFFER).to_u64()] = false
+    } else if id == a.pointer && id != 0 {
+        if a.phase is .Open { a.mouse(d, e)? }
+    } else if id == a.keyboard && id != 0 {
+        if a.phase is .Open { a.keys(d, e)? }
+    } else if id == a.source && id != 0 {
+        if e.op == 1 {
+            let fd: std.os.Fd = std.os.from_raw(a.wire.take_fd())
+            std.os.write_all(fd, a.chosen) ?? ()
+            close_fd(move fd)
+            a.served = true
+        } else if e.op == 2 { a.phase = .Closed }
+    }
+}
+
+priv fn App.take_seat(mut a: App, has: u32) needs { Sys, std.Unsafe } fails { std.os.Errno } {
+    if has & 1 != 0 && a.pointer == 0 {
+        a.pointer = a.new_id()
+        a.wire.call(SEAT, 0, [a.pointer])
+        a.shape = a.new_id()
+        a.wire.call(CURSORS, 1, [a.shape, a.pointer])
+    }
+    if has & 2 != 0 && a.keyboard == 0 {
+        a.keyboard = a.new_id()
+        a.wire.call(SEAT, 1, [a.keyboard])
+    }
+    a.wire.flush(.None)?
+}
+
+priv fn fixed(v: u32) -> i64 { v.to_i32().to_i64() / 256 }
+
+priv fn App.mouse(mut a: App, d: [u8], e: Event) needs { Sys, std.Unsafe, std.sys.Stdio } fails { std.os.Errno } {
+    if e.op == 0 {
+        a.x = fixed(a.wire.arg(e, 2))
+        a.y = fixed(a.wire.arg(e, 3))
+        a.wire.call(a.shape, 1, [a.wire.arg(e, 0), 1])
+        a.wire.flush(.None)?
+    } else if e.op == 2 {
+        a.x = fixed(a.wire.arg(e, 1))
+        a.y = fixed(a.wire.arg(e, 2))
+        a.point()
+    } else if e.op == 3 && a.wire.arg(e, 3) == 1 {
+        let button: u32 = a.wire.arg(e, 2)
+        if a.picker.tab_at(a.x, a.y) is .Some(tab) {
+            a.picker.go_to_tab(d, a.pics, tab)
+            a.dirty = true
+        } else if a.picker.item_at(a.x, a.y) is .Some(item) {
+            a.picker.selected = item
+            if button == 0x110 { a.choose(d, a.wire.arg(e, 0))? }
+            if button == 0x111 { a.show_tones(d) }
+        }
+    } else if e.op == 4 && a.wire.arg(e, 1) == 0 {
+        // A notch of a wheel is 15 and moves two lines; a finger moves the list with it.
+        let by: i64 = a.wire.arg(e, 2).to_i32().to_i64()
+        a.picker.scroll_by(if a.wheel { by * 88 / (15 * 256) } else { by / 256 })
+        a.point()
+        a.dirty = true
+    } else if e.op == 6 {
+        a.wheel = a.wire.arg(e, 0) == 0
+    }
+}
+
+/// Selects what the mouse is on.
+priv fn App.point(mut a: App) {
+    if a.picker.item_at(a.x, a.y) is .Some(item) {
+        if item != a.picker.selected {
+            a.picker.selected = item
+            a.dirty = true
+        }
+    }
+}
+
+priv fn App.show_tones(mut a: App, d: [u8]) {
+    if a.picker.tones_of.is_some() || a.picker.selected >= a.picker.items.len() { return }
+    let e: u64 = a.picker.items[a.picker.selected]
+    if a.pics.tones(d, e).1 == 0 { return }
+    a.picker.tones_of = .Some(e)
+    a.picker.fill(d, a.pics)
+    a.dirty = true
+}
+
+priv fn App.keys(mut a: App, d: [u8], e: Event) needs { Sys, std.Unsafe, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+    if e.op == 0 {
+        // Reading the layout can wait until the first key.
+        a.keymap_fd = a.wire.take_fd()
+        a.keymap_size = a.wire.arg(e, 1).to_u64()
+        a.keymap = ""
+    } else if e.op == 2 {
+        a.close()?
+    } else if e.op == 3 {
+        let code: u32 = a.wire.arg(e, 2)
+        if a.wire.arg(e, 3) == 1 {
+            a.held = code
+            a.repeat_at = std.perf.now_ns() / 1000000 + a.repeat_delay
+            a.press(d, code, a.wire.arg(e, 0))?
+        } else if code == a.held { a.held = 0 }
+    } else if e.op == 4 {
+        a.mods = a.wire.arg(e, 1) | a.wire.arg(e, 2)
+        a.group = a.wire.arg(e, 4).to_u64()
+    } else if e.op == 5 {
+        let rate: u64 = a.wire.arg(e, 0).to_u64()
+        a.repeat_every = if rate == 0 { 0 } else { std.num.max(1000 / rate, 1) }
+        a.repeat_delay = a.wire.arg(e, 1).to_u64()
+    }
+}
+
+/// How long nothing needs doing, in milliseconds; -1 for ever.
+priv fn App.next_wait(a: App) -> i32 {
+    if a.held == 0 || a.repeat_every == 0 { return -1 }
+    let now: u64 = std.perf.now_ns() / 1000000
+    if a.repeat_at > now { (a.repeat_at - now).to_i32() } else { 0 }
+}
+
+/// Presses the held key again when it's time.
+priv fn App.repeat(mut a: App, d: [u8]) needs { Sys, std.Unsafe, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+    if a.next_wait() != 0 || !(a.phase is .Open) { return }
+    a.repeat_at = std.perf.now_ns() / 1000000 + a.repeat_every
+    a.press(d, a.held, 0)?
+}
+
+/// `serial` is 0 when a held key repeats.
+priv fn App.press(mut a: App, d: [u8], code: u32, serial: u32) needs { Sys, std.Unsafe, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+    if a.keymap.len() == 0 && a.keymap_fd >= 0 {
+        let bytes: Vec<u8> = Vec.zeroed_u8(a.keymap_size)
+        let fd: std.os.Fd = std.os.from_raw(a.keymap_fd)
+        let n: u64 = fd.pread(mut bytes, 0) ?? 0
+        close_fd(move fd)
+        a.keymap_fd = -1
+        a.keymap = std.text.from_utf8_slice(bytes.view_range(0, n)) ?? ""
+    }
+    let .Some(key) = key_symbol(a.keymap, code, a.group, a.mods) else { return }
+    let control: bool = a.mods & 4 != 0
+    let once: bool = serial != 0
+    if key == ESCAPE {
+        if !once { return }
+        if a.picker.tones_of.is_some() {
+            a.picker.tones_of = .None
+            a.picker.fill(d, a.pics)
+        } else { a.close()? }
+    } else if key == RETURN || key == KEYPAD_ENTER {
+        if once { a.choose(d, serial)? }
+    } else if key == ARROW_LEFT { a.picker.step(-1)
+    } else if key == ARROW_RIGHT { a.picker.step(1)
+    } else if key == ARROW_UP { a.picker.step_rows(-1)
+    } else if key == ARROW_DOWN { a.picker.step_rows(1)
+    } else if key == PAGE_UP { a.picker.step_rows(-7)
+    } else if key == PAGE_DOWN { a.picker.step_rows(7)
+    } else if key == HOME { a.picker.select(0)
+    } else if key == END { if a.picker.items.len() > 0 { a.picker.select(a.picker.items.len() - 1) }
+    } else if key == TAB || key == BACK_TAB {
+        let back: bool = a.mods & 1 != 0
+        let tab: u64 = if a.picker.narrowed() { if back { 0 } else { 9 } } else { a.picker.tab() }
+        a.picker.go_to_tab(d, a.pics, (tab + if back { 9u64 } else { 1u64 }) % 10)
+    } else if key == BACKSPACE {
+        a.picker.tones_of = .None
+        if control { a.picker.query = "" } else if a.picker.query.len() > 0 {
+            a.picker.query = a.picker.query[0..a.picker.query.len() - 1].clone()
+        }
+        a.picker.fill(d, a.pics)
+    } else if typed(key) is .Some(b) {
+        if control || a.mods & 0x48 != 0 || a.picker.query.len() >= 40 { return }
+        if b == 32 && a.picker.query.len() == 0 { return }
+        a.picker.tones_of = .None
+        a.picker.query.push_byte(b)
+        a.picker.fill(d, a.pics)
+    } else { return }
+    a.dirty = true
+}
