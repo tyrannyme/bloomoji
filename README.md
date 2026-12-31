@@ -22,6 +22,6 @@ This puts it on `Meta+.` in place of KDE's emoji selector. `just uninstall` give
 ## Good to know
 
 - It copies; it doesn't type the emoji for you.
-- After copying, it stays in the background, without a window, until your clipboard manager has the emoji. That usually takes about 20 milliseconds.
+- After copying, it stays in the background, without a window, until you copy something else. That's how the emoji stays on your clipboard.
 - It has one look, dark.
 - A small Python script draws the pictures once. The program itself is all Blood.

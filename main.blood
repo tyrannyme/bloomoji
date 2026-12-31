@@ -66,7 +66,6 @@ priv struct App {
     repeat_every: u64 = 40
     repeat_delay: u64 = 600
     chosen: Vec<u8>
-    served: bool = false
 }
 
 pub fn main() -> u8 {
@@ -123,10 +122,10 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Sys, 
     }
     if a.phase is .Copied {
         remember(d, pics, a.picker.recent, a.chosen, state)
-        // The window is gone. Hand the emoji over, then leave: a clipboard manager keeps it from
-        // here. Without one, stay until something else is copied.
-        while a.phase is .Copied && !a.served { a.wait(d, -1)? }
-        while a.phase is .Copied && a.wait(d, 20)? { }
+        // The window is gone. Whoever pastes gets the emoji from this program, so it stays, out of
+        // sight, until something else is copied. Leaving once a clipboard manager has read it is
+        // not safe: nothing says who is reading, and other programs read every copy too.
+        while a.phase is .Copied { a.wait(d, -1)? }
     }
 }
 
@@ -314,7 +313,6 @@ priv fn App.handle(mut a: App, d: [u8], e: Event) needs { Sys, std.Unsafe, std.o
             let fd: std.os.Fd = std.os.from_raw(a.wire.take_fd())
             std.os.write_all(fd, a.chosen) ?? ()
             close_fd(move fd)
-            a.served = true
         } else if e.op == 2 { a.phase = .Closed }
     }
 }
