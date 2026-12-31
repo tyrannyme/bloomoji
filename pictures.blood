@@ -1,5 +1,5 @@
 /// The drawn-in-advance pictures and the emoji list, which sit at the end of the program's own
-/// file. `tools/draw_pictures.py` makes them and says how they are laid out.
+/// file. `maker/main.blood` makes them and says how they are laid out.
 namespace bloomoji
 
 pub const TILE: u64 = 32

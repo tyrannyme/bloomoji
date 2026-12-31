@@ -1,0 +1,97 @@
+/// `bloomoji install` and `bloomoji uninstall`: one file in your home folder, and the shortcut.
+namespace bloomoji
+
+priv const THEIRS: str = "org.kde.plasma.emojier.desktop"
+priv const OURS: str = "bloomoji.desktop"
+
+/// Meta+. and Meta+Ctrl+Alt+Shift+Space, the emoji key of some keyboards, as Qt numbers them, in
+/// the words `busctl` wants for a list of two shortcuts.
+priv const KEYS: str = "2 4 268435502 0 0 0 4 503316512 0 0 0"
+
+priv struct Places { program: str, entry: str }
+
+priv fn places() -> Places needs { std.sys.Env } fails { Unsupported } {
+    let home: str = std.os.env("HOME") ?? { fail Unsupported { what: "HOME isn't set" } }
+    let data: str = std.os.env("XDG_DATA_HOME") ?? "$home/.local/share"
+    Places { program: "$home/.local/bin/bloomoji", entry: "$data/applications/$OURS" }
+}
+
+priv fn install() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Sys } fails { std.sys.IoError, Unsupported } {
+    let to: Places = places()?
+    std.sys.Fs.make_dir_all(std.path.parent(to.program) ?? ".")?
+    std.sys.Fs.make_dir_all(std.path.parent(to.entry) ?? ".")?
+    // A new file in the old one's place, because an older Bloomoji may still hold the clipboard.
+    let me: Vec<u8> = std.sys.Fs.read("/proc/self/exe")?
+    let file: std.sys.AtomicFile = std.sys.AtomicFile.create(to.program, 0o755)?
+    try { file.write_all(me)? } catch { e => { file.abort(); fail e } }
+    file.commit()?
+    std.sys.Fs.write_atomic(to.entry, desktop_entry(to.program))?
+    let _ = ask("kbuildsycoca6", [])
+
+    // The desktop takes a moment to notice a new program.
+    let known: bool = false
+    for i in 0..50 {
+        known = kde("allActionsForComponent", "as", "1 $OURS").contains("_launch")
+        if known { break }
+        let p: PollFd = PollFd { fd: -1, events: 0, revents: 0 }
+        let _ = Sys.poll(mut p, 1, 200)
+    }
+    if known {
+        give(THEIRS, "0")
+        give(OURS, KEYS)
+    }
+    if !held(OURS) {
+        fail Unsupported { what: "it's installed in ${to.program}, but KDE didn't take the shortcut. Set one in System Settings, under Shortcuts." }
+    }
+    std.sys.Stdio.eprintln("Bloomoji is on Meta+. now. `bloomoji uninstall` gives that back to KDE's emoji selector.")
+}
+
+priv fn uninstall() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Unsupported } {
+    let from: Places = places()?
+    give(OURS, "0")
+    give(THEIRS, KEYS)
+    for path in [from.entry, from.program] { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } }
+    let _ = ask("kbuildsycoca6", [])
+    std.sys.Stdio.eprintln("Bloomoji is gone, and KDE's emoji selector has Meta+. back.")
+}
+
+pub fn desktop_entry(program: str) -> str {
+    "[Desktop Entry]
+Type=Application
+Name=Bloomoji
+GenericName=Emoji Selector
+Comment=Copy an emoji to the clipboard
+Exec=\"$program\"
+Icon=preferences-desktop-emoticons
+Categories=Utility;
+Keywords=emoji;emoticon;smiley;symbols;unicode;
+StartupNotify=false
+OnlyShowIn=KDE;
+X-KDE-Shortcuts=Meta+.,Meta+Ctrl+Alt+Shift+Space
+"
+}
+
+/// Runs a program and returns what it printed, or nothing when it failed.
+priv fn ask(program: str, move args: Vec<str>) -> str needs { std.sys.Process } {
+    let c: std.sys.Command = std.sys.command(program)
+    c.args = move args
+    c.timeout_ns = 10000000000
+    try { std.sys.Process.run(c)?.stdout.clone() } catch { _ => "" }
+}
+
+/// Asks KDE's shortcut service. `values` has the arguments, with spaces between.
+priv fn kde(method: str, types: str, values: str) -> str needs { std.sys.Process } {
+    let args: Vec<str> = "--user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel $method $types $values".split(" ")
+    ask("busctl", move args)
+}
+
+/// Gives a program the shortcuts in `keys`.
+priv fn give(program: str, keys: str) needs { std.sys.Process } {
+    let _ = kde("setForeignShortcutKeys", "asa(ai)", "4 $program _launch Emoji Emoji $keys")
+}
+
+/// Whether a program has a shortcut.
+priv fn held(program: str) -> bool needs { std.sys.Process } {
+    let answer: str = kde("shortcutKeys", "as", "4 $program _launch Emoji Emoji")
+    answer.starts_with("a(ai) ") && !answer.starts_with("a(ai) 0")
+}

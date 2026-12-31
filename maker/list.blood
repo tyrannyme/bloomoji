@@ -1,0 +1,120 @@
+/// The emoji and their names, from the list KDE's emoji selector uses (made from Unicode CLDR).
+namespace bloomoji.maker
+
+pub struct Emoji {
+    text: str
+    name: str
+    category: u32
+    words: Vec<str>
+    /// Where this emoji's skin tones start in the list, and how many there are.
+    first_tone: u32 = 0
+    tones: u32 = 0
+}
+
+/// Reads KDE's list: four bytes, then zlib. Inside, numbers are u32 and texts have their length first.
+pub fn read_list(file: [u8]) -> Vec<Emoji> fails { std.compress.deflate.Error, bloomoji.Unsupported } {
+    if file.len() < 10 { fail bloomoji.Unsupported { what: "the emoji list is empty" } }
+    // zlib is two bytes, the data, and a checksum.
+    let data: Vec<u8> = std.compress.deflate.inflate_raw(file[6..file.len() - 4], 16000000)?
+    let at: u64 = 4
+    let out: Vec<Emoji> = []
+    for i in 0..bloomoji.number(data, 0) {
+        let text: str = take(data, mut at)
+        let name: str = take(data, mut at)
+        let category: u32 = bloomoji.number(data, at)
+        let count: u32 = bloomoji.number(data, at + 4)
+        at += 8
+        let words: Vec<str> = []
+        for j in 0..count { words.push(take(data, mut at)) }
+        out.push(Emoji { text: move text, name: move name, category, words: move words })
+    }
+    out
+}
+
+priv fn take(data: Vec<u8>, mut at: u64) -> str {
+    let from: u64 = at + 4
+    at = from + bloomoji.number(data, at).to_u64()
+    std.text.from_utf8_slice(data.view_range(from, at)) ?? ""
+}
+
+priv fn is_tone(c: u32) -> bool { c >= 0x1f3fb && c <= 0x1f3ff }
+
+priv fn toned(s: str) -> bool {
+    for c in s.chars() { if is_tone(c) { return true } }
+    false
+}
+
+/// An emoji's text without its skin tones and variation marks.
+priv fn bare(s: str) -> str {
+    let out: Vec<u8> = []
+    for c in s.chars() {
+        let code: u32 = c
+        if !is_tone(code) && code != 0xfe0f { let _ = out.push_scalar(code) }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Puts the plain emoji first and their skin tones after them, together. Returns how many are plain.
+pub fn arrange(mut list: Vec<Emoji>) -> u64 {
+    let plain_ones: Vec<Emoji> = []
+    let others: Vec<Emoji> = []
+    for e in move std.mem.take(mut list) { if toned(e.text) { others.push(move e) } else { plain_ones.push(move e) } }
+
+    // A skin tone belongs to the emoji of the same name, or else to the one with the same parts:
+    // "handshake: light skin tone, dark skin tone" is made of two hands, not of a handshake.
+    let named: Map<str, str> = Map.new<str, str>()
+    for e in plain_ones { if !named.contains(e.name) { named.insert(e.name.clone(), bare(e.text)) } }
+    let groups: Map<str, Vec<u64>> = Map.new<str, Vec<u64>>()
+    for i in 0..others.len() {
+        let name: str = others[i].name.split(":")[0].clone()
+        let key: str = named.lookup(name) ?? bare(others[i].text)
+        let group: Vec<u64> = groups.lookup(key) ?? []
+        group.push(i)
+        groups.insert(move key, move group)
+    }
+
+    let tail: Vec<Emoji> = []
+    let count: u64 = plain_ones.len()
+    for i in 0..count {
+        let key: str = bare(plain_ones[i].text)
+        if groups.remove(key) is .Some(group) {
+            plain_ones[i].first_tone = (count + tail.len()).to_u32()
+            plain_ones[i].tones = group.len().to_u32()
+            for g in group { tail.push(others[g].clone()) }
+        }
+    }
+    plain_ones.append_move(move tail)
+    list = move plain_ones
+    count
+}
+
+/// Lower case, no accents, and only letters, digits and single spaces.
+pub fn plain(s: str) -> str {
+    let out: str = ""
+    let gap: bool = false
+    for c in s.chars() {
+        let code: u32 = c
+        let letter: Option<u8> = if code < 128 {
+            let l: u32 = if code >= 65 && code <= 90 { code + 32 } else { code }
+            if l >= 97 && l <= 122 || l >= 48 && l <= 57 { .Some(l.to_u8()) } else { .None }
+        } else if code == 0x101 { .Some(97) } else if code == 0x14d { .Some(111) } else if code == 0x1d0 { .Some(105) }
+        else if code >= 0xc0 && code <= 0xfd && code != 0xd7 && code != 0xf7 { bloomoji.typed(code) }
+        else { continue }
+        if letter is .Some(b) {
+            if gap && out.len() > 0 { out.push(" ") }
+            gap = false
+            out.push_byte(b)
+        } else { gap = true }
+    }
+    out
+}
+
+/// What the search looks through: the words of the name, a new line, then the other words.
+pub fn search_text(e: Emoji) -> str {
+    let title: str = plain(e.name)
+    let more: Vec<str> = []
+    for w in e.words {
+        for part in plain(w).split(" ") { if part.len() > 0 && !more.contains(part) { more.push(part.clone()) } }
+    }
+    " $title\n ${std.text.join(more, " ")}"
+}

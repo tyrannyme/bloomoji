@@ -71,13 +71,18 @@ priv struct App {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, Sys, std.Unsafe } {
         try {
-            run()?
+            let args: Vec<str> = std.os.args()
+            if args.contains("install") { install()? } else if args.contains("uninstall") { uninstall()? }
+            else if args.contains("--help") {
+                std.sys.Stdio.eprintln("bloomoji            opens the emoji selector\nbloomoji install    puts it on Meta+. for you\nbloomoji uninstall  takes it away again")
+            } else { run()? }
             0
         } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("bloomoji: the desktop closed the connection or refused it (error $code)")
                 1
             }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloomoji: $path: $kind"); 1 }
             Unsupported { what } => { std.sys.Stdio.eprintln("bloomoji: $what"); 1 }
         }
     }

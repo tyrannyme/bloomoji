@@ -1,0 +1,20 @@
+namespace bloomoji.maker
+
+priv fn emoji(text: str, name: str) -> Emoji { Emoji { text: text.clone(), name: name.clone(), category: 2, words: [] } }
+
+test "search texts are plain letters" {
+    assert plain("Piñata: Åland & Côte d’Ivoire!") == "pinata aland cote divoire"
+    assert search_text(Emoji { text: "x", name: "red heart", category: 1, words: ["Love", "red heart"] }) == " red heart\n love red heart"
+}
+
+test "skin tones follow the emoji they belong to" {
+    let list: Vec<Emoji> = [
+        emoji("👋", "waving hand"), emoji("👋🏽", "waving hand: medium skin tone"), emoji("🤝", "handshake"),
+        emoji("🫱🏻‍🫲🏿", "handshake: light skin tone, dark skin tone"),
+    ]
+    assert arrange(mut list) == 2
+    assert list[1].text == "🤝"
+    assert list[0].first_tone == 2 && list[0].tones == 1
+    assert list[1].first_tone == 3 && list[1].tones == 1
+    assert list[3].text == "🫱🏻‍🫲🏿"
+}

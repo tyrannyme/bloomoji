@@ -1,0 +1,75 @@
+/// The window's background, the small icons and the boxes, drawn from SVG.
+namespace bloomoji.maker
+
+/// The tabs' icons, 20 by 20, in the order of the categories. There is no category 3.
+priv const ICONS: [str; 11] = [
+    "<circle cx='10' cy='10' r='7.25'/><path d='M10 5.75V10L13 11.75'/>",
+    "<circle cx='10' cy='10' r='7.25'/><path d='M13.63 11.43A3.75 3.75 0 0 1 6.37 11.43'/><g stroke='none' fill='white'><circle cx='7.5' cy='8' r='1'/><circle cx='12.5' cy='8' r='1'/></g>",
+    "<circle cx='10' cy='6.5' r='3.5'/><path d='M3.5 17C3.5 13.5 6.2 12.5 10 12.5S16.5 13.5 16.5 17Z'/>",
+    "",
+    "<g stroke='none' fill='white'><circle cx='4.4' cy='9.2' r='1.7'/><circle cx='7.8' cy='5.2' r='1.9'/><circle cx='12.2' cy='5.2' r='1.9'/><circle cx='15.6' cy='9.2' r='1.7'/><path d='M10 9C12.6 9 15 12.4 15 14.4C15 17.4 12 16.2 10 16.2S5 17.4 5 14.4C5 12.4 7.4 9 10 9Z'/></g>",
+    "<path d='M3.5 7H14V11.5C14 14 12.4 15.5 10 15.5H7.5C5.1 15.5 3.5 14 3.5 11.5ZM14 8.2C18 7.8 18 13 13.6 12.6M6.8 2.8V4.4M10.6 2.8V4.4'/>",
+    "<path d='M2.8 15V10.5L4.6 9.7L6 5.5H14L15.4 9.7L17.2 10.5V15ZM4.8 9.7H15.2'/><path stroke-width='2' d='M5 16V16.6M15 16V16.6'/><g stroke='none' fill='white'><circle cx='6' cy='12.4' r='1.1'/><circle cx='14' cy='12.4' r='1.1'/></g>",
+    "<circle cx='10' cy='10' r='7.25'/><path d='M2.75 10H17.25M10 2.75V17.25M4.9 4.9C8.2 7.6 8.2 12.4 4.9 15.1M15.1 4.9C11.8 7.6 11.8 12.4 15.1 15.1'/>",
+    "<path d='M7.6 13.5C7.6 11.8 5 10.8 5 7.6C5 4.6 7.2 2.6 10 2.6S15 4.6 15 7.6C15 10.8 12.4 11.8 12.4 13.5ZM8 15.6H12M8.9 17.6H11.1'/>",
+    "<path d='M10 16.6C2 11.2 2.4 4 6.4 4C8.4 4 9.6 5.2 10 6.6C10.4 5.2 11.6 4 13.6 4C17.6 4 18 11.2 10 16.6Z'/>",
+    "<path d='M4.5 17.4V3.4M4.5 4C8 2.4 11 5.8 16 4V11.4C11 13.2 8 9.8 4.5 11.4'/>",
+]
+
+/// The alpha of a drawing.
+priv fn mask(inside: str, w: u64, h: u64) -> Vec<u8> fails { svg.Error } {
+    let doc: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>$inside</svg>"
+    let s: svg.Surface = svg.render(doc, w, h)?
+    let out: Vec<u8> = []
+    for i in 0..w * h { out.push(s.pixels[i * 4 + 3]) }
+    out
+}
+
+/// Adds the icons and the boxes behind the chosen emoji and tab to the shapes.
+pub fn add_icons(mut shapes: Shapes) fails { svg.Error } {
+    for i in 0..ICONS.len() {
+        if ICONS[i].len() == 0 { continue }
+        shapes.add(0xe000 + i.to_u32(), 20, 0, 0, 20, 20, mask(ICONS[i], 20, 20)?)
+    }
+    shapes.add(0xe100, 42, 0, 0, 42, 42, mask("<rect width='42' height='42' rx='6' fill='white' stroke='none'/>", 42, 42)?)
+    shapes.add(0xe101, 42, 0, 0, 42, 42, mask("<rect x='0.5' y='0.5' width='41' height='41' rx='6' stroke-width='1'/>", 42, 42)?)
+    shapes.add(0xe102, 40, 0, 0, 40, 32, mask("<rect width='40' height='32' rx='6' fill='white' stroke='none'/>", 40, 32)?)
+}
+
+/// The window without its contents, with a soft shadow around it.
+pub fn backdrop() -> (u64, u64, Vec<u8>) fails { svg.Error } {
+    let m: i64 = bloomoji.MARGIN
+    let pw: i64 = bloomoji.PANEL_W
+    let ph: i64 = bloomoji.PANEL_H
+    let w: u64 = (pw + 2 * m).to_u64()
+    let h: u64 = (ph + 2 * m).to_u64()
+    let left: i64 = bloomoji.LEFT
+    let panel: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' fill='none'>
+<rect x='${m - 1}' y='${m - 1}' width='${pw + 2}' height='${ph + 2}' rx='11' fill='#4c5054'/>
+<rect x='$m' y='$m' width='$pw' height='$ph' rx='10' fill='#202326'/>
+<rect x='$left' y='32' width='440' height='36' rx='6' fill='#3daee9'/>
+<rect x='${left + 1}' y='33' width='438' height='34' rx='5' fill='#141618'/>
+<g stroke='#a1a9b1' stroke-width='1.5' stroke-linecap='round'><circle cx='${left + 16}.5' cy='48.5' r='5'/><path d='M${left + 20}.2 52.2L${left + 24} 56'/></g>
+<path fill='#313539' d='M$m ${bloomoji.VIEW_TOP - 2}h${pw}v1h-${pw}zM$m ${bloomoji.VIEW_BOTTOM}h${pw}v1h-${pw}z'/>
+</svg>"
+    let s: svg.Surface = svg.render(panel, w, h)?
+    let out: Vec<u8> = []
+    for i in 0..w * h {
+        let a: f64 = s.pixels[i * 4 + 3].to_f64() / 255.0
+        for c in [2u64, 1, 0] { out.push((s.pixels[i * 4 + c].to_f64() * a + 0.5).to_u8()) }
+        let under: f64 = shadow((i % w).to_f64() + 0.5, (i / w).to_f64() + 0.5, w.to_f64(), h.to_f64(), m.to_f64())
+        out.push(((a + under * (1.0 - a)) * 255.0 + 0.5).to_u8())
+    }
+    (w, h, move out)
+}
+
+/// How dark the shadow is at a point: darkest at the panel's edge, gone at the window's.
+priv fn shadow(x: f64, y: f64, w: f64, h: f64, m: f64) -> f64 {
+    let r: f64 = 10.0
+    // From the edge of a rounded box a little lower than the panel.
+    let dx: f64 = std.f64.max((x - w / 2.0).abs() - (w / 2.0 - m - r), 0.0)
+    let dy: f64 = std.f64.max((y - 2.0 - h / 2.0).abs() - (h / 2.0 - m - r), 0.0)
+    let away: f64 = std.f64.max(std.f64.hypot(dx, dy) - r, 0.0)
+    let near: f64 = std.f64.max(1.0 - away / (m - 2.0), 0.0)
+    0.3 * near * near * (0.6 + 0.4 * near)
+}

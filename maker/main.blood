@@ -1,0 +1,183 @@
+/// Draws every picture Bloomoji shows, once, when it's built: `maker draw PICTURES`, then puts them
+/// at the end of the program: `maker attach PROGRAM PICTURES OUT`.
+///
+/// The pictures file. All numbers are little-endian u32:
+///
+/// - header, 16 numbers: magic, emoji, entries, strings, shapes, shape table, coverage, backdrop,
+///   width, height, tiles, ascent, plain emoji
+/// - entries, 10 numbers each: emoji, name and search text (offset, length), category, first skin
+///   tone, number of skin tones, 0
+/// - shapes, 7 numbers each, sorted: code, advance, left, top, width, height, coverage
+/// - backdrop, width * height pixels, and tiles, 32 * 32 pixels each: blue, green, red, alpha,
+///   colours times alpha
+namespace bloomoji.maker
+
+priv const LIST: str = "/usr/share/plasma/emoji/en.dict"
+priv const EMOJI_FONTS: [str; 3] = [
+    "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf",
+    "/usr/share/fonts/noto/Noto-COLRv1.ttf",
+    "build/Noto-COLRv1.ttf",
+]
+priv const TEXT_FONTS: [str; 3] = [
+    "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+]
+
+/// The size emoji are drawn at, and the room they get before they're cut to a tile.
+priv const EMOJI_SIZE: f64 = 26.0
+priv const ROOM: u64 = 48
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        try {
+            if args.len() == 2 && args[0] == "draw" { draw(args[1])? }
+            else if args.len() == 4 && args[0] == "attach" { attach(args[1], args[2], args[3])? }
+            else { fail bloomoji.Unsupported { what: "use `draw PICTURES` or `attach PROGRAM PICTURES OUT`" } }
+            0
+        } catch {
+            bloomoji.Unsupported { what } => { std.sys.Stdio.eprintln("maker: $what"); 1 }
+            e => { std.sys.Stdio.eprintln("maker: something in the fonts or files can't be read"); 1 }
+        }
+    }
+}
+
+priv fn attach(program: str, pictures: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<u8> = std.sys.Fs.read(program)?
+    // The pictures start at a whole page, so they can be mapped into memory as they are.
+    while all.len() % 4096 != 0 { all.push_byte(0) }
+    let start: u64 = all.len()
+    all.push_bytes(std.sys.Fs.read(pictures)?)
+    all.push_u64_le(start)
+    all.push_str("Bloomoji")
+    std.sys.Fs.write(out, all)?
+}
+
+priv fn first_of(paths: [str; 3], what: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, bloomoji.Unsupported } {
+    for p in paths { if std.sys.Fs.exists(p)? { return std.sys.Fs.read(p)? } }
+    fail bloomoji.Unsupported { what: "$what isn't installed; looked for ${std.text.join(paths.to_vec(), ", ")}" }
+}
+
+priv fn draw(out: str) needs { std.sys.Fs, std.sys.Stdio } fails {
+    std.sys.IoError, bloomoji.Unsupported, svg.Error, text.font.Error, std.compress.deflate.Error,
+} {
+    if !std.sys.Fs.exists(LIST)? { fail bloomoji.Unsupported { what: "KDE's emoji list isn't installed ($LIST)" } }
+    let list: Vec<Emoji> = read_list(std.sys.Fs.read(LIST)?)?
+    let plain_count: u64 = arrange(mut list)
+
+    // names and search texts
+    let strings: Vec<u8> = []
+    let entries: Vec<u8> = []
+    for i in 0..list.len() {
+        let e: view Emoji = list[i]
+        let search: str = if i < plain_count { search_text(e) } else { "" }
+        for s in [e.text.clone(), e.name.clone(), move search] {
+            entries.push_u32_le(strings.len().to_u32())
+            entries.push_u32_le(s.len().to_u32())
+            strings.push_str(s)
+        }
+        for n in [e.category, e.first_tone, e.tones, 0u32] { entries.push_u32_le(n) }
+    }
+
+    // letters, icons and the window
+    let shapes: Shapes = Shapes { table: [], coverage: [] }
+    let text_bytes: Vec<u8> = first_of(TEXT_FONTS, "the Noto Sans font")?
+    let text_face: text.font.Face = text.font.Face.from_bytes(text_bytes, 0)?
+    let small: Tools = Tools.new(BOX)?
+    let codes: Vec<u32> = []
+    for c in 32u32..127u32 { codes.push(c) }
+    codes.push(0x2026)
+    for e in list { for c in e.name.chars() { let code: u32 = c; if !codes.contains(code) { codes.push(code) } } }
+    for c in codes { shapes.add_letter(mut small, text_face, c) }
+    add_icons(mut shapes)?
+    shapes.table.sort_by({ (a: [u32; 7], b: [u32; 7]) -> std.Ordering => a[0].cmp(b[0]) })
+    let (width, height, back) = backdrop()?
+
+    // the emoji
+    let font_bytes: Vec<u8> = first_of(EMOJI_FONTS, "the colour emoji font Noto-COLRv1.ttf")?
+    let face: text.font.Face = text.font.Face.from_bytes(font_bytes, 0)?
+    let font: Font = Font { face, colr: table(face, "COLR")?, cpal: table(face, "CPAL")? }
+    let rules: [u8] = table(face, "GSUB")?
+    let tools: Tools = Tools.new(ROOM)?
+    let tiles: Vec<u8> = []
+    for e in list {
+        let glyphs: Vec<u32> = shape(face, rules, e.text)
+        if glyphs.len() != 1 || glyphs[0] == 0 { fail bloomoji.Unsupported { what: "the font has no picture of ${e.name}" } }
+        font.tile(mut tools, glyphs[0])?.write(mut tiles)
+    }
+
+    // the file
+    let file: Vec<u8> = Vec.zeroed_u8(64)
+    let at_entries: u32 = section(mut file, entries, 4)
+    let at_strings: u32 = section(mut file, strings, 4)
+    let shape_table: Vec<u8> = []
+    for row in shapes.table { for n in row { shape_table.push_u32_le(n) } }
+    let at_table: u32 = section(mut file, shape_table, 4)
+    let at_coverage: u32 = section(mut file, shapes.coverage, 4)
+    let at_back: u32 = section(mut file, back, 4096)
+    let at_tiles: u32 = section(mut file, tiles, 4096)
+    let header: [u32; 13] = [
+        0x4a4d4c42, list.len().to_u32(), at_entries, at_strings, shapes.table.len().to_u32(), at_table, at_coverage,
+        at_back, width.to_u32(), height.to_u32(), at_tiles, ASCENT.to_u32(), plain_count.to_u32(),
+    ]
+    for i in 0..header.len() { file.put_u32_le(i * 4, header[i]) }
+    std.sys.Fs.write(out, file)?
+    std.sys.Stdio.eprintln("$plain_count emoji and ${list.len() - plain_count} skin tones, ${file.len() / 1000000} MB")
+}
+
+priv fn section(mut file: Vec<u8>, bytes: Vec<u8>, align: u64) -> u32 {
+    while file.len() % align != 0 { file.push_byte(0) }
+    let at: u32 = file.len().to_u32()
+    file.append_copy(bytes)
+    at
+}
+
+priv fn table(face: text.font.Face, name: str) -> [u8] from { face } fails { bloomoji.Unsupported } {
+    let tag: [u8; 4] = [name.byte(0), name.byte(1), name.byte(2), name.byte(3)]
+    let .Some(t) = face.table_bytes(text.font.Tag.from_bytes(tag)) else {
+        fail bloomoji.Unsupported { what: "the emoji font has no $name table" }
+    }
+    t
+}
+
+/// Draws an emoji in the middle of a tile. Its left and top edges fall between pixels nowhere, so
+/// straight edges stay sharp.
+priv fn Font.tile(f: Font, mut t: Tools, glyph: u32) -> Layer fails { bloomoji.Unsupported } {
+    let scale: f64 = EMOJI_SIZE / f.face.metrics().units_per_em.to_f64()
+    let first: Layer = Layer.new(ROOM)
+    f.draw(mut t, glyph, svg.Transform { a: scale, b: 0.0, c: 0.0, d: 0.0 - scale, e: 8.0, f: 34.0 }, mut first)?
+    let alpha: Vec<u8> = []
+    for i in 0..ROOM * ROOM { alpha.push((first.px[i * 4 + 3] * 255.0 + 0.5).to_u8()) }
+    let (x0, y0, x1, y1) = bounds(alpha, ROOM, 3)
+
+    // How far the drawing really reaches into its outermost pixels.
+    let left: f64 = x0.to_f64() + 1.0 - strongest(alpha, x0, y0, x0 + 1, y1)
+    let top: f64 = y0.to_f64() + 1.0 - strongest(alpha, x0, y0, x1, y0 + 1)
+    let w: f64 = x1.to_f64() - 1.0 + strongest(alpha, x1 - 1, y0, x1, y1) - left
+    let h: f64 = y1.to_f64() - 1.0 + strongest(alpha, x0, y1 - 1, x1, y1) - top
+    let fit: f64 = std.f64.min(w.round(), 32.0) / w
+    if h * fit > 32.0 { fit = 32.0 / h }
+    let edge: f64 = (ROOM - bloomoji.TILE).to_f64() / 2.0
+    let to_x: f64 = edge + ((32.0 - w * fit) / 2.0).floor()
+    let to_y: f64 = edge + ((32.0 - h * fit) / 2.0).round()
+    let second: Layer = Layer.new(ROOM)
+    f.draw(mut t, glyph, svg.Transform {
+        a: scale * fit, b: 0.0, c: 0.0, d: 0.0 - scale * fit,
+        e: to_x + (8.0 - left) * fit, f: to_y + (34.0 - top) * fit,
+    }, mut second)?
+
+    let out: Layer = Layer.new(bloomoji.TILE)
+    let skip: u64 = (ROOM - bloomoji.TILE) / 2
+    for y in 0..bloomoji.TILE {
+        for x in 0..bloomoji.TILE * 4 { out.px[y * bloomoji.TILE * 4 + x] = second.px[((y + skip) * ROOM + skip) * 4 + x] }
+    }
+    out
+}
+
+/// The highest alpha in a box, from 0 to 1.
+priv fn strongest(a: Vec<u8>, x0: u64, y0: u64, x1: u64, y1: u64) -> f64 {
+    let best: u8 = 0
+    for y in y0..y1 { for x in x0..x1 { best = std.num.max(best, a[y * ROOM + x]) } }
+    best.to_f64() / 255.0
+}

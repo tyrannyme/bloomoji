@@ -1,7 +1,7 @@
 /// What is on show: the list, the search, the selection and the scroll position.
 namespace bloomoji
 
-// The panel's places, the same ones tools/draw_pictures.py draws. MARGIN is the shadow's.
+// The panel's places. MARGIN is the shadow's. maker/icons.blood draws the background to match.
 pub const MARGIN: i64 = 20
 pub const PAD: i64 = 12
 pub const CELL: i64 = 44

@@ -5,4 +5,5 @@ Package {
     ffi: Ffi {
         symbols: ["calloc", "memfd_create", "poll", "pwrite", "recvmsg", "sendmsg"]
     }
+    deps: [Dep { name: "svg", source: .Blood }, Dep { name: "text.font", source: .Blood }]
 }

@@ -1,0 +1,275 @@
+/// Draws colour glyphs: the font's COLR table, version 1, as far as emoji fonts use it.
+///
+/// A glyph is a tree of paints. Leaves are colours and gradients; the rest cut them to an outline,
+/// move them, or blend two of them.
+namespace bloomoji.maker
+
+/// Pixels as four numbers each: red, green, blue, alpha, from 0 to 1, colours times alpha.
+pub struct Layer { size: u64, px: Vec<f32> }
+
+pub fn Layer.new(size: u64) -> Layer { Layer { size, px: Vec.filled(size * size * 4, 0.0f32) } }
+
+/// The outline of a glyph, in the font's own units.
+pub struct Outline { path: svg.PathBuf }
+
+impl text.font.OutlineSink for Outline {
+    fn move_to(mut sink: Outline, x: f32, y: f32) { sink.path.move_to(x.to_f64(), y.to_f64()) }
+    fn line_to(mut sink: Outline, x: f32, y: f32) { sink.path.line_to(x.to_f64(), y.to_f64()) }
+    fn quad_to(mut sink: Outline, cx: f32, cy: f32, x: f32, y: f32) {
+        sink.path.quad_to(cx.to_f64(), cy.to_f64(), x.to_f64(), y.to_f64())
+    }
+    fn cubic_to(mut sink: Outline, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        sink.path.cubic_to(ax.to_f64(), ay.to_f64(), bx.to_f64(), by.to_f64(), x.to_f64(), y.to_f64())
+    }
+    fn close(mut sink: Outline) { sink.path.close() }
+}
+
+/// What drawing needs again and again.
+pub struct Tools {
+    canvas: svg.Canvas
+    raster: svg.RasterScratch
+    scratch: text.font.Scratch
+    outline: Outline
+}
+
+pub fn Tools.new(size: u64) -> Tools fails { svg.Error } {
+    Tools {
+        canvas: svg.canvas_try_new(size, size)?, raster: svg.raster_scratch_new(size, size),
+        scratch: text.font.Scratch.new(), outline: Outline { path: svg.path_buf_new(256) },
+    }
+}
+
+/// How much of each pixel a glyph covers, 0 to 255.
+pub fn Tools.cover(mut t: Tools, face: text.font.Face, glyph: u32, tf: svg.Transform) -> Vec<u8> {
+    t.outline.path.clear()
+    if text.font.GlyphId.from_u32(glyph) is .Some(id) {
+        face.outline_into(id, mut t.scratch, mut t.outline) ?? ()
+    }
+    t.fill(tf)
+}
+
+/// How much of each pixel the path in `outline` covers.
+pub fn Tools.fill(mut t: Tools, tf: svg.Transform) -> Vec<u8> {
+    svg.canvas_clear(mut t.canvas, 0)
+    svg.raster_fill_solid(mut t.canvas, t.outline.path, tf, .NonZero, 0xffffffff, mut t.raster)
+    let out: Vec<u8> = []
+    for i in 0..t.canvas.width * t.canvas.height { out.push(t.canvas.pixels[i * 4 + 3]) }
+    out
+}
+
+@derive(Copy)
+priv struct Colour { r: f64, g: f64, b: f64, a: f64 }
+
+priv struct Stop { at: f64, colour: Colour }
+
+/// The tables of the font.
+pub struct Font {
+    face: text.font.Face
+    colr: view [u8]
+    cpal: view [u8]
+}
+
+/// Draws a colour glyph on a layer.
+pub fn Font.draw(f: Font, mut t: Tools, glyph: u32, tf: svg.Transform, mut out: Layer) fails { bloomoji.Unsupported } {
+    let list: u64 = u32_at(f.colr, 14)
+    let lo: u64 = 0
+    let hi: u64 = u32_at(f.colr, list)
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let at: u64 = list + 4 + mid * 6
+        let g: u64 = u16_at(f.colr, at)
+        if g == glyph.to_u64() {
+            f.paint(mut t, list + u32_at(f.colr, at + 2), tf, .None, mut out)?
+            return
+        }
+        if g < glyph.to_u64() { lo = mid + 1 } else { hi = mid }
+    }
+}
+
+/// Draws the paint at `at`, only inside `clip` when there is one.
+priv fn Font.paint(f: Font, mut t: Tools, at: u64, tf: svg.Transform, clip: Option<Vec<u8>>, mut out: Layer) fails { bloomoji.Unsupported } {
+    let b: [u8] = f.colr
+    let kind: u8 = b[at]
+    if kind == 1 {
+        let layers: u64 = u32_at(b, 18)
+        for i in 0..b[at + 1].to_u64() {
+            let next: u64 = layers + u32_at(b, layers + 4 + (u32_at(b, at + 2) + i) * 4)
+            f.paint(mut t, next, tf, clip, mut out)?
+        }
+    } else if kind == 2 {
+        let c: Colour = f.colour(u16_at(b, at + 1), i16_at(b, at + 3) / 16384.0)
+        for i in 0..out.size * out.size { out.blend(i, c, clip) }
+    } else if kind == 4 || kind == 6 {
+        f.gradient(at, tf, clip, mut out)?
+    } else if kind == 10 {
+        let mask: Vec<u8> = t.cover(f.face, u16_at(b, at + 4).to_u32(), tf)
+        if clip is .Some(old) {
+            for i in 0..mask.len() { mask[i] = (mask[i].to_u32() * old[i].to_u32() / 255).to_u8() }
+        }
+        f.paint(mut t, at + u24_at(b, at + 1), tf, .Some(move mask), mut out)?
+    } else if kind == 32 {
+        let top: Layer = Layer.new(out.size)
+        let under: Layer = Layer.new(out.size)
+        f.paint(mut t, at + u24_at(b, at + 1), tf, .None, mut top)?
+        f.paint(mut t, at + u24_at(b, at + 5), tf, .None, mut under)?
+        for i in 0..out.size * out.size { out.blend(i, mix(b[at + 4], top.get(i), under.get(i))?, clip) }
+    } else if kind == 12 || kind == 14 || kind == 16 || kind == 18 {
+        f.paint(mut t, at + u24_at(b, at + 1), svg.tf_mul(tf, f.transform(at)), clip, mut out)?
+    } else {
+        fail bloomoji.Unsupported { what: "colour glyphs of paint kind $kind aren't supported" }
+    }
+}
+
+priv fn Font.transform(f: Font, at: u64) -> svg.Transform {
+    let b: [u8] = f.colr
+    let kind: u8 = b[at]
+    if kind == 12 {
+        let m: u64 = at + u24_at(b, at + 4)
+        let v: [f64; 6] = [0.0; 6]
+        for i in 0u64..6u64 { v[i] = std.bytes.load_i32_be(b, m + i * 4).to_f64() / 65536.0 }
+        return svg.Transform { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+    }
+    let x: f64 = i16_at(b, at + 4)
+    let y: f64 = i16_at(b, at + 6)
+    if kind == 14 { return svg.tf_translate(x, y) }
+    let scale: svg.Transform = svg.tf_scale(x / 16384.0, y / 16384.0)
+    if kind == 16 { return scale }
+    let cx: f64 = i16_at(b, at + 8)
+    let cy: f64 = i16_at(b, at + 10)
+    svg.tf_mul(svg.tf_translate(cx, cy), svg.tf_mul(scale, svg.tf_translate(0.0 - cx, 0.0 - cy)))
+}
+
+priv fn Font.colour(f: Font, index: u64, alpha: f64) -> Colour {
+    // 0xffff is the colour of the text around, which an emoji doesn't have: black.
+    if index == 0xffff { return Colour { r: 0.0, g: 0.0, b: 0.0, a: alpha } }
+    let at: u64 = u32_at(f.cpal, 8) + (u16_at(f.cpal, 12) + index) * 4
+    let a: f64 = f.cpal[at + 3].to_f64() / 255.0 * alpha
+    Colour {
+        r: f.cpal[at + 2].to_f64() / 255.0 * a, g: f.cpal[at + 1].to_f64() / 255.0 * a,
+        b: f.cpal[at].to_f64() / 255.0 * a, a,
+    }
+}
+
+priv fn Font.gradient(f: Font, at: u64, tf: svg.Transform, clip: Option<Vec<u8>>, mut out: Layer) fails { bloomoji.Unsupported } {
+    let b: [u8] = f.colr
+    let line: u64 = at + u24_at(b, at + 1)
+    if b[line] != 0 { fail bloomoji.Unsupported { what: "gradients that repeat aren't supported" } }
+    let stops: Vec<Stop> = []
+    for i in 0..u16_at(b, line + 1) {
+        let s: u64 = line + 3 + i * 6
+        stops.push(Stop { at: i16_at(b, s) / 16384.0, colour: f.colour(u16_at(b, s + 2), i16_at(b, s + 4) / 16384.0) })
+    }
+    let .Some(back) = tf.invert() else { return }
+    let v: [f64; 6] = [0.0; 6]
+    for i in 0u64..6u64 { v[i] = i16_at(b, at + 4 + i * 2) }
+    if b[at] == 6 {
+        // The radii have no sign.
+        v[2] = u16_at(b, at + 8).to_f64()
+        v[5] = u16_at(b, at + 14).to_f64()
+    }
+    for i in 0..out.size * out.size {
+        if clip is .Some(mask) { if mask[i] == 0 { continue } }
+        let p: svg.Pt = back.apply((i % out.size).to_f64() + 0.5, (i / out.size).to_f64() + 0.5)
+        let place: Option<f64> = if b[at] == 4 { along_line(v, p) } else { along_circles(v, p) }
+        if place is .Some(x) { out.blend(i, between(stops, x), clip) }
+    }
+}
+
+/// How far `p` is along the line from (v0, v1) to (v2, v3), with stripes parallel to (v4, v5).
+priv fn along_line(v: [f64; 6], p: svg.Pt) -> Option<f64> {
+    let px: f64 = v[5] - v[1]
+    let py: f64 = v[0] - v[4]
+    let square: f64 = px * px + py * py
+    if square == 0.0 { return .None }
+    let long: f64 = ((v[2] - v[0]) * px + (v[3] - v[1]) * py) / square
+    let dx: f64 = px * long
+    let dy: f64 = py * long
+    let whole: f64 = dx * dx + dy * dy
+    if whole == 0.0 { return .None }
+    .Some(((p.x - v[0]) * dx + (p.y - v[1]) * dy) / whole)
+}
+
+/// How far `p` is on the way from the circle (v0, v1, v2) to the circle (v3, v4, v5).
+priv fn along_circles(v: [f64; 6], p: svg.Pt) -> Option<f64> {
+    let cx: f64 = v[3] - v[0]
+    let cy: f64 = v[4] - v[1]
+    let dr: f64 = v[5] - v[2]
+    let px: f64 = p.x - v[0]
+    let py: f64 = p.y - v[1]
+    let a: f64 = cx * cx + cy * cy - dr * dr
+    let h: f64 = px * cx + py * cy + v[2] * dr
+    let c: f64 = px * px + py * py - v[2] * v[2]
+    if a.abs() < 1e-9 {
+        if h == 0.0 { return .None }
+        let t: f64 = c / (2.0 * h)
+        return if v[2] + t * dr >= 0.0 { .Some(t) } else { .None }
+    }
+    let inside: f64 = h * h - a * c
+    if inside < 0.0 { return .None }
+    let root: f64 = inside.sqrt()
+    let one: f64 = (h + root) / a
+    let two: f64 = (h - root) / a
+    let far: f64 = std.f64.max(one, two)
+    let near: f64 = std.f64.min(one, two)
+    if v[2] + far * dr >= 0.0 { return .Some(far) }
+    if v[2] + near * dr >= 0.0 { .Some(near) } else { .None }
+}
+
+priv fn between(stops: Vec<Stop>, at: f64) -> Colour {
+    if at <= stops[0].at { return stops[0].colour }
+    for i in 1..stops.len() {
+        if at < stops[i].at {
+            let a: Colour = stops[i - 1].colour
+            let b: Colour = stops[i].colour
+            let t: f64 = (at - stops[i - 1].at) / (stops[i].at - stops[i - 1].at)
+            return Colour { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+        }
+    }
+    stops[stops.len() - 1].colour
+}
+
+/// Two colours by a blend mode: 3 is over, 5 is the first cut to the second, 20 is soft light.
+priv fn mix(mode: u8, s: Colour, d: Colour) -> Colour fails { bloomoji.Unsupported } {
+    if mode == 5 { return Colour { r: s.r * d.a, g: s.g * d.a, b: s.b * d.a, a: s.a * d.a } }
+    if mode != 3 && mode != 20 { fail bloomoji.Unsupported { what: "blend mode $mode isn't supported" } }
+    let rest: f64 = 1.0 - s.a
+    if mode == 3 || s.a == 0.0 || d.a == 0.0 {
+        return Colour { r: s.r + d.r * rest, g: s.g + d.g * rest, b: s.b + d.b * rest, a: s.a + d.a * rest }
+    }
+    Colour { r: soft(s.r, s.a, d.r, d.a), g: soft(s.g, s.a, d.g, d.a), b: soft(s.b, s.a, d.b, d.a), a: s.a + d.a * rest }
+}
+
+priv fn soft(s: f64, sa: f64, d: f64, da: f64) -> f64 {
+    let cs: f64 = s / sa
+    let cb: f64 = d / da
+    let lit: f64 = if cs <= 0.5 { cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb) } else {
+        let g: f64 = if cb <= 0.25 { ((16.0 * cb - 12.0) * cb + 4.0) * cb } else { cb.sqrt() }
+        cb + (2.0 * cs - 1.0) * (g - cb)
+    }
+    s * (1.0 - da) + d * (1.0 - sa) + sa * da * lit
+}
+
+priv fn Layer.get(l: Layer, i: u64) -> Colour {
+    Colour { r: l.px[i * 4].to_f64(), g: l.px[i * 4 + 1].to_f64(), b: l.px[i * 4 + 2].to_f64(), a: l.px[i * 4 + 3].to_f64() }
+}
+
+/// Puts a colour over pixel `i`, as much as `clip` lets through.
+priv fn Layer.blend(mut l: Layer, i: u64, c: Colour, clip: Option<Vec<u8>>) {
+    let part: f64 = if clip is .Some(mask) { mask[i].to_f64() / 255.0 } else { 1.0 }
+    if part == 0.0 || c.a == 0.0 { return }
+    let rest: f64 = 1.0 - c.a * part
+    let old: Colour = l.get(i)
+    l.px[i * 4] = (c.r * part + old.r * rest).to_f32()
+    l.px[i * 4 + 1] = (c.g * part + old.g * rest).to_f32()
+    l.px[i * 4 + 2] = (c.b * part + old.b * rest).to_f32()
+    l.px[i * 4 + 3] = (c.a * part + old.a * rest).to_f32()
+}
+
+/// Appends a layer's pixels the way the window wants them: blue, green, red, alpha.
+pub fn Layer.write(l: Layer, mut out: Vec<u8>) {
+    for i in 0..l.size * l.size {
+        for c in [2u64, 1, 0, 3] {
+            out.push((std.f64.clamp(l.px[i * 4 + c].to_f64(), 0.0, 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+}

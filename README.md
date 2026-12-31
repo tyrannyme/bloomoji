@@ -11,17 +11,17 @@ It opens in about 2 milliseconds. Every emoji is drawn when it's built, so there
 
 ## Install
 
-You need Blood 0.0.28, `just`, Python with cairo and Pango, the Noto Sans and Noto Color Emoji fonts, and KDE Plasma.
+You need Blood 0.0.28 with Clang, `just`, the Noto Sans and Noto Color Emoji (COLRv1) fonts, and KDE Plasma.
 
 ```sh
 just install
 ```
 
-This puts it on `Meta+.` in place of KDE's emoji selector. `just uninstall` gives the shortcut back.
+This puts it on `Meta+.` in place of KDE's emoji selector. `bloomoji uninstall` gives the shortcut back.
 
 ## Good to know
 
 - It copies; it doesn't type the emoji for you.
 - After copying, it stays in the background, without a window, until you copy something else. That's how the emoji stays on your clipboard.
 - It has one look, dark.
-- A small Python script draws the pictures once. The program itself is all Blood.
+- It's all Blood, the part that draws the emoji included.

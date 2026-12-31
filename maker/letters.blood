@@ -1,0 +1,79 @@
+/// The window's letters, as coverage: Noto Sans at 13 pixels.
+namespace bloomoji.maker
+
+/// Shapes painted in one colour: letters, icons and boxes.
+pub struct Shapes {
+    /// Code, advance, left, top, width, height, and where its coverage starts.
+    table: Vec<[u32; 7]>
+    coverage: Vec<u8>
+}
+
+pub fn Shapes.add(mut s: Shapes, code: u32, advance: u32, left: i32, top: i32, w: u64, h: u64, bits: Vec<u8>) {
+    s.table.push([code, advance, left.to_u32(), top.to_u32(), w.to_u32(), h.to_u32(), s.coverage.len().to_u32()])
+    s.coverage.append_copy(bits)
+}
+
+/// A line's top to where its letters stand.
+pub const ASCENT: i32 = 15
+priv const SIZE: f64 = 13.333
+/// Room for one letter, and where in it the letter stands.
+pub const BOX: u64 = 32
+priv const ORIGIN: f64 = 8.0
+priv const STAND: f64 = 20.0
+
+/// Heights that matter in Noto Sans, and the whole pixels they go to, so letters have sharp tops
+/// and feet: below the line, the line, small letters, capitals, tall letters.
+priv const ZONES: [(f64, f64); 9] = [
+    (-240.0, -3.0), (-14.0, 0.0), (0.0, 0.0), (536.0, 7.0), (550.0, 7.0), (714.0, 10.0), (728.0, 10.0),
+    (760.0, 10.4), (1000.0, 13.6),
+]
+
+priv fn fitted(y: f64) -> f64 {
+    if y <= ZONES[0].0 { return ZONES[0].1 + (y - ZONES[0].0) * SIZE / 1000.0 }
+    for i in 1..ZONES.len() {
+        let (a, from) = ZONES[i - 1]
+        let (b, to) = ZONES[i]
+        if y <= b { return from + (y - a) * (to - from) / (b - a) }
+    }
+    y * SIZE / 1000.0
+}
+
+/// Draws a letter and adds it to the shapes.
+pub fn Shapes.add_letter(mut s: Shapes, mut t: Tools, face: text.font.Face, code: u32) {
+    let .Some(id) = face.glyph_id(code) else { return }
+    let advance: u32 = (face.advance_width(id).to_f64() * SIZE / 1000.0 + 0.5).to_u32()
+    t.outline.path.clear()
+    face.outline_into(id, mut t.scratch, mut t.outline) ?? ()
+    for c in mut t.outline.path.cmds {
+        c = match c {
+            .Move { x, y } => svg.PathCmd.Move { x, y: fitted(y) },
+            .Line { x, y } => svg.PathCmd.Line { x, y: fitted(y) },
+            .Quad { cx, cy, x, y } => svg.PathCmd.Quad { cx, cy: fitted(cy), x, y: fitted(y) },
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => svg.PathCmd.Cubic { c1x, c1y: fitted(c1y), c2x, c2y: fitted(c2y), x, y: fitted(y) },
+            .Close => svg.PathCmd.Close,
+        }
+    }
+    let all: Vec<u8> = t.fill(svg.Transform { a: SIZE / 1000.0, b: 0.0, c: 0.0, d: -1.0, e: ORIGIN, f: STAND })
+    let (x0, y0, x1, y1) = bounds(all, BOX, 0)
+    let bits: Vec<u8> = []
+    for y in y0..y1 { for x in x0..x1 { bits.push(all[y * BOX + x]) } }
+    if bits.len() == 0 { s.add(code, advance, 0, 0, 0, 0, bits) } else {
+        s.add(code, advance, x0.to_i32() - 8, y0.to_i32() - 20 + ASCENT, x1 - x0, y1 - y0, bits)
+    }
+}
+
+/// The box around everything stronger than `faint`: left, top, right, bottom.
+pub fn bounds(a: Vec<u8>, size: u64, faint: u8) -> (u64, u64, u64, u64) {
+    let x0: u64 = size
+    let y0: u64 = size
+    let x1: u64 = 0
+    let y1: u64 = 0
+    for i in 0..a.len() {
+        if a[i] <= faint { continue }
+        x0 = std.num.min(x0, i % size)
+        x1 = std.num.max(x1, i % size + 1)
+        y0 = std.num.min(y0, i / size)
+        y1 = std.num.max(y1, i / size + 1)
+    }
+    if x1 == 0 { (0, 0, 0, 0) } else { (x0, y0, x1, y1) }
+}
