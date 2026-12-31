@@ -1,4 +1,4 @@
-<p align="center"><img alt="Bloomoji" src=".github/banner.png" width="1280"></p>
+<p align="center"><img alt="Bloomoji" src=".github/bloomoji.png" width="1280"></p>
 
 # Bloomoji
 
