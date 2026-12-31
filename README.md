@@ -36,7 +36,7 @@ This copies it to `~/.local/bin` and gives it `Meta+.`, which KDE's emoji select
 - It copies the emoji. It doesn't type it for you.
 - After copying, it stays in the background, without a window, until you copy something else. That's how the emoji stays on your clipboard.
 - It keeps its pictures in `~/.cache/bloomoji`: 17 MB at 100 % scale, 66 MB at 200 %.
-- Emoji names are in English, and it has one look, dark.
+- Emoji names are in English. Bloomoji picks up KDE’s colour scheme and accent each time it opens.
 - It never uses the network.
 
 ## Build it yourself

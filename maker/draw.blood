@@ -8,7 +8,7 @@
 /// - entries, 10 numbers each: emoji, name and search text (offset, length), category, first skin
 ///   tone, number of skin tones, tile checksum
 /// - shapes, 7 numbers each, sorted: code, advance, left, top, width, height, coverage
-/// - backdrop, width * height pixels, and a tile for each emoji: blue, green, red, alpha, colours
+/// - backdrop runs (count << 8 | opacity, RGBA mask), then a tile for each emoji: blue, green, red, alpha, colours
 ///   times alpha
 namespace bloomoji.maker
 

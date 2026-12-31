@@ -1,0 +1,207 @@
+/// Plasma writes the resolved colour roles into kdeglobals whenever the scheme changes.
+namespace bloomoji
+
+@derive(Copy)
+pub struct Palette {
+    window: u32 = 0x202326
+    text: u32 = 0xfcfcfc
+    dim: u32 = 0xa1a9b1
+    field: u32 = 0x141618
+    input: u32 = 0xfcfcfc
+    hint: u32 = 0xa1a9b1
+    focus: u32 = 0x3daee9
+    highlight: u32 = 0x3daee9
+    frame: u32 = 0x4c5054
+    separator: u32 = 0x313539
+    scroll: u32 = 0x5b6167
+}
+
+priv fn colour(s: str) -> Option<u32> {
+    if s.starts_with("#") {
+        if s.len() != 7 && s.len() != 9 { return .None }
+        let n: u32 = 0
+        for i in 1..s.len() {
+            let b: u32 = s.byte(i).to_u32()
+            let v: u32 = if b >= 48 && b <= 57 { b - 48 }
+                else if b >= 65 && b <= 70 { b - 55 }
+                else if b >= 97 && b <= 102 { b - 87 } else { return .None }
+            n = (n << 4) | v
+        }
+        if s.len() == 9 && n >> 24 == 0 { return .None }
+        return .Some(n & 0xffffff)
+    }
+    let parts: Vec<str> = s.split(",")
+    if parts.len() != 3 && parts.len() != 4 { return .None }
+    let rgb: u32 = 0
+    for i in 0..parts.len() {
+        let v: u64 = std.num.parse_u64(parts[i].trim()) ?? 256
+        if v > 255 { return .None }
+        if i < 3 { rgb = (rgb << 8) | v.to_u32() } else if v == 0 { return .None }
+    }
+    .Some(rgb)
+}
+
+priv struct Settings {
+    scheme: str
+    window: Option<u32> = .None
+    text: Option<u32> = .None
+    dim: Option<u32> = .None
+    field: Option<u32> = .None
+    input: Option<u32> = .None
+    hint: Option<u32> = .None
+    focus: Option<u32> = .None
+    highlight: Option<u32> = .None
+    accent: Option<u32> = .None
+}
+
+/// Overlay one file at a time, keeping inherited keys in partial groups.
+priv fn Settings.apply(mut c: Settings, data: str) {
+    let group: str = ""
+    for raw in data.lines() {
+        let line: str = raw.trim()
+        if line.starts_with("[") { group = move line; continue }
+        if group != "[General]" && group != "[Colors:Window]" && group != "[Colors:View]" && group != "[Colors:Selection]" { continue }
+        let at: u64 = line.find("=") ?? { continue }
+        let key: str = line[0..at].trim()
+        let value: str = line[at + 1..line.len()].trim()
+        if group == "[General]" {
+            if key == "ColorScheme" && !value.contains("/") && value.len() <= 200 { c.scheme = move value }
+            else if key == "AccentColor" { c.accent = colour(value) }
+            continue
+        }
+        let .Some(v) = colour(value) else { continue }
+        if group == "[Colors:Window]" {
+            if key == "BackgroundNormal" { c.window = .Some(v) }
+            if key == "ForegroundNormal" { c.text = .Some(v) }
+            if key == "ForegroundInactive" { c.dim = .Some(v) }
+        } else if group == "[Colors:View]" {
+            if key == "BackgroundNormal" { c.field = .Some(v) }
+            if key == "ForegroundNormal" { c.input = .Some(v) }
+            if key == "ForegroundInactive" { c.hint = .Some(v) }
+            if key == "DecorationFocus" { c.focus = .Some(v) }
+        } else if key == "BackgroundNormal" { c.highlight = .Some(v) }
+    }
+}
+
+priv fn linear_component(n: u32) -> f64 {
+    let v: f64 = (n & 255).to_f64() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+priv fn light(rgb: u32) -> f64 {
+    0.2126 * linear_component(rgb >> 16) + 0.7152 * linear_component(rgb >> 8) + 0.0722 * linear_component(rgb)
+}
+
+priv fn readable(fg: u32, bg: u32) -> u32 {
+    let a: f64 = light(fg) + 0.05
+    let b: f64 = light(bg) + 0.05
+    if a >= b * 4.5 || b >= a * 4.5 { return fg }
+    if b > 0.229 { 0 } else { 0xffffff }
+}
+
+pub fn blend(a: u32, b: u32, weight: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [0u32, 8, 16] {
+        out |= ((((a >> shift) & 255) * (255 - weight) + ((b >> shift) & 255) * weight + 127) / 255) << shift
+    }
+    out
+}
+
+priv fn muted(fg: u32, bg: u32, text: u32) -> u32 {
+    let v: u32 = fg
+    for i in 0..12 {
+        if readable(v, bg) == v { return v }
+        v = blend(v, text, 36)
+    }
+    text
+}
+
+priv fn Settings.resolve(c: Settings, base: Settings) -> Palette {
+    let p: Palette = Palette {}
+    // KDE defaults missing roles to Breeze Light. Keep the original dark look on a bare desktop.
+    if c.scheme.len() > 0 || c.window.is_some() || c.field.is_some() {
+        p.window = 0xeff0f1
+        p.field = 0xffffff
+        p.text = 0x232629
+        p.input = p.text
+        p.dim = 0x707d8a
+        p.hint = p.dim
+    }
+    p.window = c.window ?? base.window ?? p.window
+    p.field = c.field ?? base.field ?? p.field
+    p.text = readable(c.text ?? base.text ?? p.text, p.window)
+    p.input = readable(c.input ?? base.input ?? p.input, p.field)
+    p.dim = muted(c.dim ?? base.dim ?? p.dim, p.window, p.text)
+    p.hint = muted(c.hint ?? base.hint ?? p.hint, p.field, p.input)
+    p.focus = c.focus ?? c.accent ?? base.focus ?? p.focus
+    p.highlight = c.highlight ?? c.accent ?? base.highlight ?? p.highlight
+    if p.window != 0x202326 || p.text != 0xfcfcfc {
+        p.frame = blend(p.window, p.text, 52)
+        p.separator = blend(p.window, p.text, 22)
+        p.scroll = blend(p.window, p.text, 76)
+    }
+    p
+}
+
+pub fn palette() -> Palette needs { std.sys.Fs, std.sys.Env } {
+    let home: str = std.os.env("HOME") ?? "."
+    let dir: str = std.os.env("XDG_CONFIG_HOME") ?? "$home/.config"
+    let dirs: Vec<str> = (std.os.env("XDG_CONFIG_DIRS") ?? "/etc/xdg").split(":")
+    let c: Settings = Settings { scheme: "" }
+    for file in ["system.kdeglobals", "kdeglobals"] {
+        for i in 0..dirs.len() {
+            let path: str = dirs[dirs.len() - 1 - i].clone()
+            if path.starts_with("/") && path != "$dir/kdedefaults" { c.apply(std.sys.Fs.read_text("$path/$file") ?? "") }
+        }
+        c.apply(std.sys.Fs.read_text("$dir/kdedefaults/$file") ?? "")
+        c.apply(std.sys.Fs.read_text("$dir/$file") ?? "")
+    }
+    let base: Settings = Settings { scheme: "" }
+    if c.scheme.len() > 0 && !(c.window.is_some() && c.field.is_some() && c.text.is_some() && c.input.is_some() && c.dim.is_some() && c.hint.is_some() && c.focus.is_some() && c.highlight.is_some()) {
+        let data: str = std.os.env("XDG_DATA_HOME") ?? "$home/.local/share"
+        let system: str = std.os.env("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
+        for root in "$data:$system".split(":") {
+            if !root.starts_with("/") { continue }
+            let file: str = std.sys.Fs.read_text("$root/color-schemes/${c.scheme}.colors") ?? { continue }
+            base.apply(file)
+            break
+        }
+    }
+    c.resolve(base)
+}
+test "KDE colours accept RGB, RGBA and hex but reject damaged values" {
+    assert colour("61, 174,233") == .Some(0x3daee9)
+    assert colour("1,2,3,255") == .Some(0x010203)
+    assert colour("#FF3DaeE9") == .Some(0x3daee9)
+    assert colour("#000000") == .Some(0)
+    for s in ["", "0,0,0,0", "#00000000", "#g00000", "1,2", "256,0,1", "-1,2,3", "1,2,3,4,5", "999999999999999999999999,1,1"] {
+        assert colour(s).is_none()
+    }
+}
+
+test "KDE settings cascade by key and ignore inactive subgroups" {
+    let c: Settings = Settings { scheme: "" }
+    let base: Settings = Settings { scheme: "" }
+    base.apply("[Colors:Window]\nBackgroundNormal=11,22,33\n[Colors:View]\nBackgroundNormal=1,2,3\nDecorationFocus=7,8,9")
+    c.apply("[General]\nColorScheme=BreezeDark\n[Colors:Window]\nBackgroundNormal=0,1,2\nForegroundNormal=244,245,246")
+    c.apply("[General]\nAccentColor=#ff3399\n[Colors:Window]\nBackgroundNormal=12,13,14")
+    c.apply("[Colors:Window]\nBackgroundNormal=broken\n[Colors:Window][Inactive]\nForegroundNormal=0,0,0")
+    let p: Palette = c.resolve(base)
+    assert p.window == 0x0c0d0e
+    assert p.text == 0xf4f5f6
+    assert p.field == 0x010203
+    assert p.focus == 0xff3399 && p.highlight == 0xff3399
+    c.apply("[Colors:Selection]\nBackgroundNormal=10,11,12\n[Colors:View]\nDecorationFocus=20,21,22")
+    assert c.resolve(base).highlight == 0x0a0b0c
+    assert c.resolve(base).focus == 0x141516
+}
+
+test "missing settings keep the dark palette and bad contrast is repaired" {
+    let c: Settings = Settings { scheme: "" }
+    assert c.resolve(c).window == 0x202326
+    c.apply("[General]\nColorScheme=../bad\n[Colors:Window]\nBackgroundNormal=#ffffff\nForegroundNormal=#ffffff\nForegroundInactive=#eeeeee")
+    assert c.scheme == ""
+    let p: Palette = c.resolve(c)
+    assert p.text == 0 && p.field == 0xffffff
+    assert p.dim != 0xeeeeee
+}

@@ -1,7 +1,7 @@
 /// Pixels: a frame of premultiplied ARGB, and what Bloomoji paints on it.
 namespace bloomoji
 
-pub struct Frame { width: u64, height: u64, scale: i64, px: Vec<u8> }
+pub struct Frame { colours: Palette, width: u64, height: u64, scale: i64, px: Vec<u8> }
 
 /// The desktop gives scales in 120ths: 120 is 100 %, 180 is 150 %.
 pub const WHOLE: i64 = 120
@@ -94,4 +94,30 @@ pub fn Frame.text(mut f: Frame, d: [u8], p: Pictures, s: str, x: i64, y: i64, ri
         at += g.advance
     }
     at
+}
+
+/// Apply the current palette to the cached coverage runs.
+pub fn Frame.background(mut f: Frame, d: [u8], start: u64) {
+    let c: Palette = f.colours
+    let bytes: u64 = f.width * f.height * 4
+    if f.px.len() != bytes { f.px = Vec.zeroed_u8(bytes) }
+    let pos: u64 = start
+    let to: u64 = 0
+    while to < bytes {
+        let run: u32 = number(d, pos)
+        let mask: u32 = number(d, pos + 4)
+        pos += 8
+        let red: u32 = mask & 255
+        let green: u32 = mask >> 8 & 255
+        let blue: u32 = mask >> 16 & 255
+        let rgb: u32 = if red > 0 { blend(c.window, c.frame, red) }
+            else if green > 0 { blend(c.focus, c.window, green) }
+            else { blend(c.field, c.focus, blue) }
+        let pixel: u32 = (run & 255) << 24 | (tint(rgb, mask >> 24) & 0xffffff)
+        let end: u64 = to + (run >> 8).to_u64() * 4
+        while to < end {
+            std.bytes.store_u32_le_slice(mut f.px, to, pixel)
+            to += 4
+        }
+    }
 }

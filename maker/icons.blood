@@ -28,6 +28,8 @@ priv fn mask(inside: str, vw: u64, vh: u64, w: u64, h: u64) -> Vec<u8> fails { s
 /// Adds the icons and the boxes behind the chosen emoji and tab to the shapes.
 pub fn Shapes.add_icons(mut s: Shapes, scale: i64) fails { svg.Error } {
     let size: u64 = bloomoji.scaled(20, scale).to_u64()
+    let search: str = "<circle cx='8.5' cy='8.5' r='5'/><path d='M12.2 12.2L16 16'/>"
+    s.add(0xe103, 0, 0, 0, size, size, mask(search, 20, 20, size, size)?)
     for i in 0..ICONS.len() {
         if ICONS[i].len() == 0 { continue }
         s.add(0xe000 + i.to_u32(), size.to_u32(), 0, 0, size, size, mask(ICONS[i], 20, 20, size, size)?)
@@ -61,22 +63,35 @@ pub fn backdrop(scale: i64) -> (u64, u64, Vec<u8>) fails { svg.Error } {
     let top: i64 = bloomoji.scaled(32, scale)
     let tall: i64 = bloomoji.scaled(68, scale) - top
     let doc: str = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' viewBox='0 0 $w $h' fill='none'>
-<rect x='${m - line}' y='${m - line}' width='${pw + 2 * line}' height='${ph + 2 * line}' rx='${10.0 * s + line.to_f64()}' fill='#4c5054'/>
-<rect x='$m' y='$m' width='$pw' height='$ph' rx='${10.0 * s}' fill='#202326'/>
-<rect x='$left' y='$top' width='$field' height='$tall' rx='${6.0 * s}' fill='#3daee9'/>
-<rect x='${left + line}' y='${top + line}' width='${field - 2 * line}' height='${tall - 2 * line}' rx='${6.0 * s - line.to_f64()}' fill='#141618'/>
-<g transform='scale($s)' stroke='#a1a9b1' stroke-width='1.5' stroke-linecap='round'><circle cx='48.5' cy='48.5' r='5'/><path d='M52.2 52.2L56 56'/></g>
-<rect fill='#313539' x='$m' y='${bloomoji.scaled(bloomoji.VIEW_TOP - 2, scale)}' width='$pw' height='$line'/>
-<rect fill='#313539' x='$m' y='${bloomoji.scaled(bloomoji.VIEW_BOTTOM, scale)}' width='$pw' height='$line'/>
+<rect x='${m - line}' y='${m - line}' width='${pw + 2 * line}' height='${ph + 2 * line}' rx='${10.0 * s + line.to_f64()}' fill='#ff0000'/>
+<rect x='$m' y='$m' width='$pw' height='$ph' rx='${10.0 * s}' fill='#00ff00'/>
+<rect x='$left' y='$top' width='$field' height='$tall' rx='${6.0 * s}' fill='#0000ff'/>
+<rect x='${left + line}' y='${top + line}' width='${field - 2 * line}' height='${tall - 2 * line}' rx='${6.0 * s - line.to_f64()}' fill='#000000'/>
+
 </svg>"
     let px: svg.Surface = svg.render(doc, w, h)?
     let out: Vec<u8> = []
+    // Red, green and blue encode frame, panel and focus coverage. Black is the field.
+    // Store runs of identical masks so the large flat areas take one blend per row.
+    let count: u32 = 0
+    let last: u32 = 0
+    let alpha: u32 = 0
     for i in 0..w * h {
-        let a: f64 = px.pixels[i * 4 + 3].to_f64() / 255.0
-        for c in [2u64, 1, 0] { out.push((px.pixels[i * 4 + c].to_f64() * a + 0.5).to_u8()) }
+        let rgba: u32 = std.bytes.load_u32_le(px.pixels, i * 4)
+        let a: f64 = (rgba >> 24).to_f64() / 255.0
         let under: f64 = shadow(((i % w).to_f64() + 0.5) / s, ((i / w).to_f64() + 0.5) / s)
-        out.push(((a + under * (1.0 - a)) * 255.0 + 0.5).to_u8())
+        let opacity: u32 = ((a + under * (1.0 - a)) * 255.0 + 0.5).to_u32()
+        if count > 0 && (last != rgba || alpha != opacity) {
+            out.push_u32_le(count << 8 | alpha)
+            out.push_u32_le(last)
+            count = 0
+        }
+        last = rgba
+        alpha = opacity
+        count += 1
     }
+    out.push_u32_le(count << 8 | alpha)
+    out.push_u32_le(last)
     (w, h, move out)
 }
 
