@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the version
+        run: |
+          version="v$(sed -nE 's/^ *version: "([^"]+)".*/\1/p' package.blood)"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but package.blood says $version. Set the version, then tag again."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bloomoji
+          path: out
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in LICENSE assets/NOTICE assets/OFL.txt assets/Unicode.txt assets/Blood.txt; do cat "$f"; printf '\n----\n\n'; done > out/licences.txt
+          (cd out && sha256sum bloomoji licences.txt | tee checksums.txt)
+          gh release create "$GITHUB_REF_NAME" out/bloomoji out/licences.txt out/checksums.txt \
+            --title "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --notes "For KDE Plasma 6 on Wayland, on x86-64 Linux with glibc 2.34 or newer. The [README](https://github.com/$GITHUB_REPOSITORY#install) says how to install it."

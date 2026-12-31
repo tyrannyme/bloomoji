@@ -4,3 +4,5 @@ Both fonts are distributed under the SIL Open Font License 1.1 (OFL.txt).
 
 emoji.dict contains English emoji names and keywords from Unicode CLDR,
 in the dictionary format used by KDE Plasma (Unicode.txt).
+
+Blood.txt is the licence of Blood, whose library is part of the finished program.

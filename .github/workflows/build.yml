@@ -1,0 +1,35 @@
+# Checks, tests and builds Bloomoji. CI and releases both use this.
+name: Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/install-blood.sh
+      - run: sudo apt-get install -y --no-install-recommends just
+      - run: just check
+      - run: just build
+
+      # The README promises glibc 2.34, which is what Rocky Linux 9 has. There is no desktop to
+      # open a window on, so it should start and say so.
+      - name: Check it starts with glibc 2.34
+        run: |
+          docker run --rm -v "$PWD/build/bloomoji:/bloomoji:ro" rockylinux:9 sh -c '/bloomoji --help; /bloomoji || true' 2>&1 | tee started
+          grep -q "puts it on Meta" started
+          grep -q "not a Wayland desktop" started
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloomoji
+          path: build/bloomoji
+          if-no-files-found: error

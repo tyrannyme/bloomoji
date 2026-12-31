@@ -1,5 +1,5 @@
-/// Puts the fonts and the emoji list at the end of the program, so it's one file:
-/// `attach PROGRAM EMOJI_FONT TEXT_FONT LIST OUT NOTICE OFL UNICODE`.
+/// Puts the licences, the fonts and the emoji list at the end of the program, so it's one file:
+/// `attach PROGRAM EMOJI_FONT TEXT_FONT LIST OUT LICENCES...`.
 ///
 /// The last 48 bytes say what is where: a number that changes with any of the contents, where the
 /// three files start, where the last one ends, and `Bloomoji`.
@@ -8,13 +8,13 @@ namespace bloomoji.attach
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args: Vec<str> = std.os.args()
-        if args.len() != 8 {
-            std.sys.Stdio.eprintln("use: attach PROGRAM EMOJI_FONT TEXT_FONT LIST OUT NOTICE OFL UNICODE")
+        if args.len() < 6 {
+            std.sys.Stdio.eprintln("use: attach PROGRAM EMOJI_FONT TEXT_FONT LIST OUT LICENCES...")
             return 1
         }
         try {
             let all: Vec<u8> = std.sys.Fs.read(args[0])?
-            for i in 5..8 { all.push_bytes(std.sys.Fs.read(args[i])?) }
+            for i in 5..args.len() { all.push_bytes(std.sys.Fs.read(args[i])?) }
             // Files are mapped into memory by whole pages.
             while all.len() % 4096 != 0 { all.push_byte(0) }
             let places: Vec<u64> = []
