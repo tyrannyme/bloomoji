@@ -1,3 +1,5 @@
+<p align="center"><img alt="Bloomoji" src=".github/banner.png" width="1280"></p>
+
 # Bloomoji
 
 An emoji selector for KDE Plasma. Press `Meta+.`, click an emoji, and it's copied and out of your way.
