@@ -86,3 +86,16 @@ test "KDE's recent emoji are read from its settings" {
     assert kde_recent("[General]\nrecentDescriptions=neutral face\nrecent=😐,😮‍💨,❤️\n") == ["😐", "😮‍💨", "❤️"]
     assert kde_recent("[General]\n").len() == 0
 }
+
+test "words are found in spite of missing and wrong letters" {
+    assert distance("dstrd", "distorted") == 4
+    assert distance("herat", "heart") == 3
+    assert distance("hart", "heart") == 1
+    assert distance("smlin", "smiling") < NO_FIT
+    assert distance("thumsb", "thumbs") < NO_FIT
+    assert distance("dstrd", "face") == NO_FIT
+    assert distance("xyz", "heart") == NO_FIT
+    assert distance("ab", "abc") == NO_FIT
+    assert nearest(" distorted face\n wobbly", "dstrd") == 4
+    assert nearest(" distorted face\n wobbly", "wobly") == 3
+}

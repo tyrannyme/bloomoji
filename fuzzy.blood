@@ -1,0 +1,107 @@
+/// Finding a word in spite of missing, wrong or swapped letters.
+namespace bloomoji
+
+/// What a word that doesn't fit at all costs.
+pub const NO_FIT: u64 = 1000
+priv const LONGEST: u64 = 24
+
+/// How far `typed` is from the start of `word`: 0 is the same, NO_FIT not alike.
+pub fn distance(typed: [u8], word: [u8]) -> u64 {
+    if typed.len() < 3 || typed.len() >= LONGEST || word.len() >= LONGEST {
+        return if typed == word { 0 } else { NO_FIT }
+    }
+    std.num.min(skipped(typed, word), mistyped(typed, word))
+}
+
+/// The cost when `typed` is `word` with letters left out: `dstrd` for `distorted`.
+priv fn skipped(typed: [u8], word: [u8]) -> u64 {
+    if word.len() == 0 || typed[0] != word[0] { return NO_FIT }
+    let at: u64 = 0
+    for i in 0..word.len() {
+        if typed[at] == word[i] { at += 1 }
+        if at == typed.len() {
+            let gaps: u64 = i + 1 - typed.len()
+            if gaps > typed.len() { return NO_FIT }
+            return gaps + if i + 1 < word.len() { 1u64 } else { 0u64 }
+        }
+    }
+    NO_FIT
+}
+
+/// The cost of wrong, extra, missing and swapped letters: `herat` for `heart`. Three for each.
+priv fn mistyped(typed: [u8], word: [u8]) -> u64 {
+    let allowed: u64 = if typed.len() < 6 { 1 } else { 2 }
+    if word.len() + allowed < typed.len() { return NO_FIT }
+    let before: [u64; 24] = [0u64; 24]
+    let last: [u64; 24] = [0u64; 24]
+    let row: [u64; 24] = [0u64; 24]
+    for j in 0..=word.len() { last[j] = j }
+    for i in 1..=typed.len() {
+        row[0] = i
+        let least: u64 = i
+        for j in 1..=word.len() {
+            let same: bool = typed[i - 1] == word[j - 1]
+            let cost: u64 = last[j - 1] + if same { 0u64 } else { 1u64 }
+            cost = std.num.min(cost, std.num.min(last[j], row[j - 1]) + 1)
+            if i > 1 && j > 1 && typed[i - 1] == word[j - 2] && typed[i - 2] == word[j - 1] {
+                cost = std.num.min(cost, before[j - 2] + 1)
+            }
+            row[j] = cost
+            least = std.num.min(least, cost)
+        }
+        if least > allowed { return NO_FIT }
+        before = last
+        last = row
+    }
+    // The end of the word may still be missing, as it is while typing.
+    let best: u64 = NO_FIT
+    for j in 1..=word.len() {
+        if last[j] <= allowed { best = std.num.min(best, last[j] * 3 + if j < word.len() { 1u64 } else { 0u64 }) }
+    }
+    best
+}
+
+/// How far one typed word is from an emoji's words. Words of its name count a little more.
+pub fn nearest(s: [u8], typed: [u8]) -> u64 {
+    let best: u64 = NO_FIT
+    let in_name: bool = true
+    let from: u64 = 0
+    for i in 0..=s.len() {
+        if i < s.len() && s[i] != 32 && s[i] != 10 { continue }
+        if i > from {
+            let d: u64 = distance(typed, s[from..i])
+            if d < NO_FIT { best = std.num.min(best, d + if in_name { 0u64 } else { 2u64 }) }
+        }
+        if i < s.len() && s[i] == 10 { in_name = false }
+        from = i + 1
+    }
+    best
+}
+
+/// The emoji closest to the search, best first.
+pub fn closest(d: [u8], p: Pictures, query: str, recent: Vec<u64>) -> Vec<u64> {
+    let words: Vec<str> = []
+    for w in query.split(" ") { if w.len() > 0 { words.push(w.clone()) } }
+    // One list of emoji for each total distance.
+    let far: u64 = 24
+    let groups: Vec<Vec<u64>> = Vec.filled(far, [])
+    let best: u64 = far
+    for i in 0..recent.len() + p.plain {
+        let e: u64 = if i < recent.len() { recent[i] } else { i - recent.len() }
+        if i >= recent.len() && recent.contains(e) { continue }
+        let s: [u8] = p.search(d, e)
+        let total: u64 = 0
+        for w in words {
+            total += if rank(s, " $w") < 5 { 0u64 } else { nearest(s, w) }
+            if total >= far { break }
+        }
+        if total < far {
+            groups[total].push(e)
+            best = std.num.min(best, total)
+        }
+    }
+    // Leave out the ones much further off than the best.
+    let out: Vec<u64> = []
+    for g in best..std.num.min(best + 3, far) { out.append_copy(groups[g]) }
+    out
+}

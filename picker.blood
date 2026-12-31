@@ -37,6 +37,8 @@ pub struct Picker {
     query: str
     /// Whose skin tones are on show.
     tones_of: Option<u64>
+    /// Nothing matched the search, so the list has what comes closest.
+    guessed: bool = false
     selected: u64 = 0
     scroll: i64 = 0
     height: i64 = 0
@@ -64,6 +66,8 @@ pub fn Picker.fill(mut k: Picker, d: [u8], p: Pictures) {
     }
     if k.query.trim().len() > 0 {
         k.items = found(d, p, k.query, k.recent)
+        k.guessed = k.items.len() == 0
+        if k.guessed { k.items = closest(d, p, k.query, k.recent) }
         k.lay(0, 0)
         return
     }
@@ -271,6 +275,7 @@ pub fn Picker.paint(k: Picker, mut f: Frame, d: [u8], p: Pictures) {
             let title: str = if k.tones_of.is_some() { "Skin tones" }
                 else if !k.narrowed() { TITLES[r.tab].clone() }
                 else if k.items.len() == 0 { "Nothing found" }
+                else if k.guessed { "Closest" }
                 else { "Found ${k.items.len()}" }
             f.text(d, p, title, LEFT + 6, y + 8, right, DIM, view_)
             continue
