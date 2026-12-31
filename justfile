@@ -1,5 +1,5 @@
 # Opens the emoji selector
-play: build
+run: build
     build/bloomoji
 
 # Builds build/bloomoji, one file with everything in it
